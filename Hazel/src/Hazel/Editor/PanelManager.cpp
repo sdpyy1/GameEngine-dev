@@ -19,6 +19,7 @@ namespace GameEngine {
 		DrawStatistics();
 		m_FolderPreviewPanel.OnImGuiRender();
 		m_SerializationManagerPanel.OnImGuiRender();
+		m_NanitePanel.OnImGuiRender();
 		m_AssetManagerPanel.OnImGuiRender();
 		m_LogPanel.OnImGuiRender();
 		// m_RDGPanel.OnImGuiRender();   // 一个玩意占20FPS
@@ -418,6 +419,7 @@ namespace GameEngine {
 			{
 				ImGui::MenuItem("Folder Preview", nullptr, &m_FolderPreviewPanel.isOpen);
 				ImGui::MenuItem("Serialization Manager", nullptr, &m_SerializationManagerPanel.isOpen);
+				ImGui::MenuItem("Nanite Debug", nullptr, &m_NanitePanel.isOpen);
 				ImGui::MenuItem("Asset Manager", nullptr, &m_AssetManagerPanel.isOpen);
 				ImGui::EndMenu();
 			}

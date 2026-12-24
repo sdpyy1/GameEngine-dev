@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 #include "Hazel/Utils/Serializable.h"
 #include <Hazel/Math/collision.h>
 #include "MeshDistanceField.h"
@@ -50,7 +50,7 @@ namespace GameEngine {
 		MeshDistanceFieldRef distanceField;
 		double distanceFieldBuildTimeMs = 0.0;
 		bool distanceFieldBuildAttempted = false;
-		inline uint32_t TriangleNum() { return index.size() / 3; }
+		inline uint32_t TriangleNum() const { return index.size() / 3; }
 		inline bool HasDistanceField() const { return distanceField && distanceField->IsValid(); }
 		inline MeshDistanceFieldData* GetDistanceField() { return distanceField.get(); }
 		inline const MeshDistanceFieldData* GetDistanceField() const { return distanceField.get(); }

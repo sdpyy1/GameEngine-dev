@@ -2,6 +2,7 @@
 #include "Asset.h"
 #include "Model.h"
 #include "Hazel/Core/Definations.h"
+#include "Hazel/Asset/Nanite/NaniteBuilder.h"
 #include <optional>
 #include <functional>
 #include <filesystem>
@@ -98,6 +99,96 @@ namespace GameEngine {
 			const uint64_t stableUID = std::hash<std::string>()(std::filesystem::absolute(sourcePath).string());
 			return std::filesystem::path(APP_SERIALIZE_MODEL_PATH) /
 				(sourcePath.stem().string() + "_" + UUID(stableUID).ToString() + APP_SERIALIZE_MODEL_EXT);
+		}
+
+		// Nanite 数据单独存为 .hModel.hNanite 伴生文件，避免改动旧 .hModel 的二进制布局。
+		static std::filesystem::path GetNaniteDataPath(const std::filesystem::path& serializedPath) {
+			return std::filesystem::path(serializedPath.string() + ".hNanite");
+		}
+
+		static bool HasNaniteData(const std::filesystem::path& serializedPath) {
+			return std::filesystem::exists(GetNaniteDataPath(serializedPath));
+		}
+
+		static bool LoadNaniteData(const std::filesystem::path& serializedPath, Nanite::NaniteAssetData& output) {
+			const std::filesystem::path nanitePath = GetNaniteDataPath(serializedPath);
+			std::ifstream is(nanitePath, std::ios::binary);
+			if (!is.is_open()) {
+				LOG_ERROR("Failed to open Nanite data [{}].", nanitePath.string());
+				return false;
+			}
+			try {
+				cereal::BinaryInputArchive archive(is);
+				archive(output);
+			}
+			catch (const std::exception& exception) {
+				LOG_ERROR("Failed to deserialize Nanite data [{}]: {}", nanitePath.string(), exception.what());
+				return false;
+			}
+			return true;
+		}
+
+		static bool SaveNaniteData(const std::filesystem::path& serializedPath, const Nanite::NaniteAssetData& data) {
+			const std::filesystem::path nanitePath = GetNaniteDataPath(serializedPath);
+			std::filesystem::create_directories(nanitePath.parent_path());
+			std::ofstream os(nanitePath, std::ios::binary);
+			if (!os.is_open()) {
+				LOG_ERROR("Failed to open Nanite data for writing [{}].", nanitePath.string());
+				return false;
+			}
+			try {
+				cereal::BinaryOutputArchive archive(os);
+				archive(data);
+			}
+			catch (const std::exception& exception) {
+				LOG_ERROR("Failed to serialize Nanite data [{}]: {}", nanitePath.string(), exception.what());
+				return false;
+			}
+			LOG_INFO("Serialized Nanite data to {}", nanitePath.string());
+			return true;
+		}
+
+		// Build the current Nanite mesh topology stage for each serialized submesh.
+		static bool BuildNaniteForSerializedModel(const std::filesystem::path& serializedPath,
+			Nanite::NaniteBuildReport* report = nullptr) {
+			if (!std::filesystem::exists(serializedPath)) {
+				LOG_ERROR("Cannot build Nanite: serialized model [{}] does not exist.", serializedPath.string());
+				return false;
+			}
+
+			ModelRef model = DeserializeAsset<Model>(serializedPath);
+			if (!model || !model->IsValid()) {
+				LOG_ERROR("Cannot build Nanite: failed to deserialize [{}].", serializedPath.string());
+				return false;
+			}
+
+			Nanite::NaniteAssetData assetData;
+			assetData.Submeshes.resize(model->GetSubmeshes().size());
+
+			Nanite::NaniteBuildReport summary = {};
+			bool allSubmeshesBuilt = true;
+			for (size_t i = 0; i < model->GetSubmeshes().size(); ++i) {
+				const SubmeshData& submesh = model->GetSubmeshes()[i];
+				if (!submesh.mesh)
+					continue;
+
+				Nanite::NaniteBuildReport subReport = {};
+				allSubmeshesBuilt &= Nanite::NaniteBuilder::BuildNanite(*submesh.mesh, assetData.Submeshes[i], &subReport);
+				summary.InputVertexCount += subReport.InputVertexCount;
+				summary.InputTriangleCount += subReport.InputTriangleCount;
+				summary.ConnectedComponentCount += subReport.ConnectedComponentCount;
+				if (!subReport.Error.empty())
+					summary.Error = subReport.Error;
+			}
+			summary.bSuccess = allSubmeshesBuilt && !assetData.Submeshes.empty();
+			assetData.Report = summary;
+
+			if (report)
+				*report = summary;
+
+			if (summary.bSuccess)
+				SaveNaniteData(serializedPath, assetData);
+			return summary.bSuccess;
 		}
 
 		static bool IsModelSource(const std::filesystem::path& path) {

@@ -6,6 +6,7 @@
 #include <Hazel/Renderer/RDG/RDGHandle.h>
 #include "Panels/RDGPanel.h"
 #include "Panels/SerializationManagerPanel.h"
+#include "Panels/NanitePanel.h"
 #include "Hazel/Core/Definations.h"
 namespace GameEngine {
 	class SubMesh;
@@ -39,6 +40,7 @@ namespace GameEngine {
 		AssetManagerPanel m_AssetManagerPanel;
 		FolderPreviewPanel m_FolderPreviewPanel{ APP_ASSET_PATH };
 		SerializationManagerPanel m_SerializationManagerPanel;
+		NanitePanel m_NanitePanel;
 		ImGuiLogPanel m_LogPanel;
 		RDGPanel m_RDGPanel;
 
