@@ -366,10 +366,34 @@ namespace GameEngine {
 		m_TextureFiles.clear();
 		m_SceneFiles.clear();
 
-		for (auto& entry : std::filesystem::recursive_directory_iterator(directory))
+		std::error_code Error;
+		if (!std::filesystem::exists(directory, Error) ||
+			!std::filesystem::is_directory(directory, Error))
 		{
-			if (!entry.is_regular_file())
+			LOG_WARN("Content browser directory does not exist: {}", directory.string());
+			return;
+		}
+
+		std::filesystem::recursive_directory_iterator Entries(
+			directory,
+			std::filesystem::directory_options::skip_permission_denied,
+			Error);
+		const std::filesystem::recursive_directory_iterator End;
+		for (; Entries != End; Entries.increment(Error))
+		{
+			if (Error)
+			{
+				LOG_WARN("Content browser skipped directory entry under {}: {}", directory.string(), Error.message());
+				Error.clear();
 				continue;
+			}
+
+			const auto& entry = *Entries;
+			if (!entry.is_regular_file(Error))
+			{
+				Error.clear();
+				continue;
+			}
 
 			std::string ext = entry.path().extension().string();
 			if (ext == APP_SERIALIZE_MODEL_EXT)
