@@ -417,10 +417,11 @@ namespace GameEngine {
 			// --- View 菜单 ---
 			if (ImGui::BeginMenu("View"))
 			{
-				ImGui::MenuItem("Folder Preview", nullptr, &m_FolderPreviewPanel.isOpen);
+				ImGui::MenuItem("Content Browser", nullptr, &m_FolderPreviewPanel.isOpen);
 				ImGui::MenuItem("Serialization Manager", nullptr, &m_SerializationManagerPanel.isOpen);
 				ImGui::MenuItem("Nanite Debug", nullptr, &m_NanitePanel.isOpen);
-				ImGui::MenuItem("Asset Manager", nullptr, &m_AssetManagerPanel.isOpen);
+				ImGui::MenuItem("Scene Manager / Properties", nullptr, &m_AssetManagerPanel.isOpen);
+				ImGui::MenuItem("Log Panel", nullptr, &m_LogPanel.isOpen);
 				ImGui::EndMenu();
 			}
 

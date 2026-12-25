@@ -60,6 +60,9 @@ struct FAdjacency
 private:
     void AddExtended(uint32_t EdgeIndex, uint32_t OtherEdgeIndex)
     {
+        if (Direct[EdgeIndex] == static_cast<int32_t>(OtherEdgeIndex))
+            return;
+
         std::vector<uint32_t>& Neighbors = Extended[EdgeIndex];
         if (std::find(Neighbors.begin(), Neighbors.end(), OtherEdgeIndex) == Neighbors.end())
             Neighbors.push_back(OtherEdgeIndex);

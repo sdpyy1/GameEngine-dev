@@ -259,6 +259,9 @@ namespace GameEngine {
 
 	void AssetManagerPanel::OnImGuiRender()
 	{
+		if (!isOpen)
+			return;
+
 		ImGui::Begin("Scene Manager");
 		std::shared_ptr<Scene> m_Context = Application::GetSceneManager()->GetActiveScene();
 		if (m_Context)

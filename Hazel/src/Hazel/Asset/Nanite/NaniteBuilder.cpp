@@ -1,9 +1,10 @@
 #include "hzpch.h"
 #include "NaniteBuilder.h"
+#include "GraphPartitioner.h"
 #include "Hazel/Utils/TriangleUtils.h"
 
 #include <algorithm>
-#include <unordered_set>
+#include <memory>
 #include <utility>
 
 namespace GameEngine {
@@ -55,96 +56,82 @@ FAdjacency BuildTriangleAdjacency(const Mesh& InputMesh)
 	return Adjacency;
 }
 
-std::vector<uint32_t> BuildTriangleComponents(
-	const FAdjacency& Adjacency,
-	uint32_t TriangleCount,
-	uint32_t& OutComponentCount)
+FDisjointSet BuildTriangleComponents(const FAdjacency& Adjacency, uint32_t TriangleCount)
 {
 	FDisjointSet DisjointSet(TriangleCount);
-	for (uint32_t EdgeIndex = 0; EdgeIndex < Adjacency.Direct.size(); ++EdgeIndex)
+	for (uint32_t EdgeIndex = 0; EdgeIndex < TriangleCount * 3; ++EdgeIndex)
 	{
-		Adjacency.ForAll(
-			EdgeIndex,
-			[&DisjointSet](uint32_t EdgeIndex0, uint32_t EdgeIndex1)
-			{
-				if (EdgeIndex0 > EdgeIndex1)
-					DisjointSet.UnionSequential(EdgeIndex0 / 3, EdgeIndex1 / 3);
-			});
+		Adjacency.ForAll(EdgeIndex, [&DisjointSet](uint32_t EdgeIndex0, uint32_t EdgeIndex1)
+		{
+			const uint32_t TriangleIndex0 = EdgeIndex0 / 3;
+			const uint32_t TriangleIndex1 = EdgeIndex1 / 3;
+			if (TriangleIndex0 > TriangleIndex1)
+				DisjointSet.UnionSequential(TriangleIndex0, TriangleIndex1);
+		});
 	}
-
-	std::vector<uint32_t> ComponentIds(TriangleCount);
-	std::unordered_set<uint32_t> ComponentRoots;
-	ComponentRoots.reserve(TriangleCount);
-	for (uint32_t TriangleIndex = 0; TriangleIndex < TriangleCount; ++TriangleIndex)
-	{
-		const uint32_t Root = DisjointSet.Find(TriangleIndex);
-		ComponentIds[TriangleIndex] = Root;
-		ComponentRoots.insert(Root);
-	}
-
-	OutComponentCount = static_cast<uint32_t>(ComponentRoots.size());
-	return ComponentIds;
+	return DisjointSet;
 }
 
 } // namespace
 
-bool NaniteBuilder::BuildNanite(const Mesh& InputMesh,
-	NaniteMeshData& Output,
-	NaniteBuildReport* Report)
+bool NaniteBuilder::BuildNanite(const Mesh& InputMesh)
 {
-	return ClusterTriangles(InputMesh, Output, Report);
+	return ClusterTriangles(InputMesh);
 }
 
-bool NaniteBuilder::ClusterTriangles(const Mesh& InputMesh,
-	NaniteMeshData& Output,
-	NaniteBuildReport* Report)
+bool NaniteBuilder::ClusterTriangles(const Mesh& InputMesh)
 {
-	Output.Reset();
-
-	const uint32_t IndexCount = static_cast<uint32_t>(InputMesh.index.size());
-	const uint32_t TriangleCount = IndexCount / 3;
-	const uint32_t VertexCount = static_cast<uint32_t>(InputMesh.position.size());
-
-	if (Report)
-	{
-		*Report = {};
-		Report->InputVertexCount = VertexCount;
-		Report->InputTriangleCount = TriangleCount;
-	}
-
+	const uint32_t TriangleCount = InputMesh.TriangleNum();
 	const FAdjacency Adjacency = BuildTriangleAdjacency(InputMesh);
+	FDisjointSet DisjointSet = BuildTriangleComponents(Adjacency, TriangleCount);
 
-	Output.TriangleEdgeAdjacency.resize(IndexCount);
-	for (uint32_t EdgeIndex = 0; EdgeIndex < IndexCount; ++EdgeIndex)
+	constexpr int32_t MaxClusterSize = 128;
+	FGraphPartitioner Partitioner(TriangleCount, MaxClusterSize - 4, MaxClusterSize);
+	Partitioner.SortTrianglesByMorton(InputMesh.position, InputMesh.index);   // TODO: BuildLocalityLinks(非同一联通分量，但是距离很近的三角形，也标上连线，但权重较低)
+
+	// 三角形的图的构建
+	std::unique_ptr<FGraphPartitioner::FGraphData> Graph(Partitioner.NewGraph(TriangleCount * 3));
+
 	{
-		Adjacency.ForAll(
-			EdgeIndex,
-			[&Output, EdgeIndex](uint32_t, uint32_t OtherEdgeIndex)
+		constexpr int32_t SharedEdgeCost = 4 * 65;
+		std::vector<uint32_t> AdjacentTriangles;
+		for (uint32_t NodeIndex = 0; NodeIndex < TriangleCount; ++NodeIndex)
+		{
+			Graph->AdjacencyOffset[NodeIndex] = static_cast<int32_t>(Graph->Adjacency.size());
+			const uint32_t TriangleIndex = Partitioner.Indexes[NodeIndex];
+			AdjacentTriangles.clear();
+			for (uint32_t Corner = 0; Corner < 3; ++Corner)
 			{
-				Output.TriangleEdgeAdjacency[EdgeIndex].push_back(OtherEdgeIndex);
-			});
+				Adjacency.ForAll(TriangleIndex * 3 + Corner,
+					[&AdjacentTriangles, TriangleIndex](uint32_t, uint32_t AdjacentEdgeIndex)
+					{
+						const uint32_t Neighbor = AdjacentEdgeIndex / 3;
+						if (Neighbor != TriangleIndex)
+							AdjacentTriangles.push_back(Neighbor);
+					});
+			}
 
-		std::sort(Output.TriangleEdgeAdjacency[EdgeIndex].begin(), Output.TriangleEdgeAdjacency[EdgeIndex].end());
-		Output.TriangleEdgeAdjacency[EdgeIndex].erase(
-			std::unique(Output.TriangleEdgeAdjacency[EdgeIndex].begin(), Output.TriangleEdgeAdjacency[EdgeIndex].end()),
-			Output.TriangleEdgeAdjacency[EdgeIndex].end());
+			// METIS expects one entry per neighbor. Sum the weights of multiple shared edges.
+			std::sort(AdjacentTriangles.begin(), AdjacentTriangles.end());
+			for (size_t First = 0; First < AdjacentTriangles.size();)
+			{
+				const uint32_t Neighbor = AdjacentTriangles[First];
+				size_t End = First + 1;
+				while (End < AdjacentTriangles.size() && AdjacentTriangles[End] == Neighbor)
+					++End;
+				Partitioner.AddAdjacency(*Graph, Neighbor, static_cast<int32_t>(End - First) * SharedEdgeCost);
+				First = End;
+			}
+		}
+		Graph->AdjacencyOffset[TriangleCount] = static_cast<int32_t>(Graph->Adjacency.size());
 	}
-
-	uint32_t ConnectedComponentCount = 0;
-	Output.TriangleComponentIds = BuildTriangleComponents(
-		Adjacency,
-		TriangleCount,
-		ConnectedComponentCount);
-
-	if (Report)
-	{
-		Report->bSuccess = true;
-		Report->ConnectedComponentCount = ConnectedComponentCount;
-	}
-
-	LOG_INFO("[Nanite] Triangle adjacency built: {} triangles, {} connected components.",
-		TriangleCount,
-		ConnectedComponentCount);
+	
+	// Mesh分区
+	Partitioner.PartitionStrict(*Graph);
+	
+	
+	
+	
 	return true;
 }
 

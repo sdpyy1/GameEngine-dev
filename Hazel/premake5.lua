@@ -63,7 +63,8 @@ project "Hazel"
 		"%{IncludeDir.cereal}",
 		"%{IncludeDir.imgui_node_editor}",
 		"%{IncludeDir.mikktspace}",
-		"%{IncludeDir.Embree}"
+		"%{IncludeDir.Embree}",
+		"vendor/metis/include"
 	}
 
 	libdirs
@@ -122,6 +123,8 @@ project "Hazel"
 		links
 		{
 			"embree4_d.lib",
+			"vendor/metis/lib/Debug/metis.lib",
+			"vendor/metis/lib/Debug/GKlib.lib",
 			"%{Library.ShaderC_Debug}",
 			"%{Library.SPIRV_Cross_Debug}",
 			"%{Library.SPIRV_Cross_GLSL_Debug}"
@@ -135,6 +138,8 @@ project "Hazel"
 		links
 		{
 			"embree4.lib",
+			"vendor/metis/lib/Release/metis.lib",
+			"vendor/metis/lib/Release/GKlib.lib",
 			"%{Library.ShaderC_Release}",
 			"%{Library.SPIRV_Cross_Release}",
 			"%{Library.SPIRV_Cross_GLSL_Release}"
@@ -148,6 +153,8 @@ project "Hazel"
 		links
 		{
 			"embree4.lib",
+			"vendor/metis/lib/Release/metis.lib",
+			"vendor/metis/lib/Release/GKlib.lib",
 			"%{Library.ShaderC_Release}",
 			"%{Library.SPIRV_Cross_Release}",
 			"%{Library.SPIRV_Cross_GLSL_Release}"

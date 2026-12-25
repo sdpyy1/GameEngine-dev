@@ -9,6 +9,37 @@ namespace GameEngine {
 	std::unordered_map<UUID, std::shared_ptr<Asset>> AssetManager::AssetsMapByUUID;
 	std::unordered_map<std::filesystem::path, std::shared_ptr<Asset>> AssetManager::AssetsMapByPath;
 
+	bool AssetManager::BuildNaniteForSerializedModel(const std::filesystem::path& serializedPath)
+	{
+		try {
+			if (!std::filesystem::exists(serializedPath)) {
+				LOG_ERROR("Cannot partition Nanite model [{}]: serialized file not found.", serializedPath.string());
+				return false;
+			}
+
+			ModelRef model = DeserializeAsset<Model>(serializedPath);
+			if (!model || !model->IsValid()) {
+				LOG_ERROR("Cannot partition Nanite model [{}]: no submeshes loaded.", serializedPath.string());
+				return false;
+			}
+
+			bool hasTriangles = false;
+			bool allSubmeshesBuilt = true;
+			for (const SubmeshData& submesh : model->GetSubmeshes()) {
+				if (!submesh.mesh || submesh.mesh->TriangleNum() == 0)
+					continue;
+
+				hasTriangles = true;
+				allSubmeshesBuilt &= Nanite::NaniteBuilder::BuildNanite(*submesh.mesh);
+			}
+			return hasTriangles && allSubmeshesBuilt;
+		}
+		catch (const std::exception& exception) {
+			LOG_ERROR("Cannot partition Nanite model [{}]: {}", serializedPath.string(), exception.what());
+			return false;
+		}
+	}
+
 	ModelMemoryStats AssetManager::InspectModel(const std::filesystem::path& sourcePath)
 	{
 		ModelMemoryStats stats;

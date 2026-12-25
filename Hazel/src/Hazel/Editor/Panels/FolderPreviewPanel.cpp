@@ -52,6 +52,9 @@ namespace GameEngine {
 
 	void FolderPreviewPanel::OnImGuiRender()
 	{
+		if (!isOpen)
+			return;
+
 		ImGui::Begin("Content Browser");
 
 		DrawToolbar();
