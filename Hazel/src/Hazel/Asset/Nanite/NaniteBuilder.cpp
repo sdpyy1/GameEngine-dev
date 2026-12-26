@@ -8,7 +8,11 @@ namespace Nanite {
 bool NaniteBuilder::BuildNanite(const Mesh& InputMesh)
 {
 	FClusterDAG ClusterDAG;
-	return ClusterDAG.AddMesh(InputMesh);
+	if (!ClusterDAG.AddMesh(InputMesh))
+		return false;
+
+	ClusterDAG.ReduceMesh(0);
+	return true;
 }
 
 } // namespace Nanite

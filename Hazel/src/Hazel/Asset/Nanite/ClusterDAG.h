@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 
 #include "Cluster.h"
 
@@ -10,15 +10,37 @@ class Mesh;
 
 namespace Nanite {
 
+using FClusterRef = uint32_t;
+
+struct FClusterGroup
+{
+	// 构成Group的Cluster集合
+	std::vector<FClusterRef> Children;
+	AxisAlignedBox Bounds;
+	AxisAlignedBox LODBounds;
+	float ParentLODError = 0.0f;
+};
+
 class FClusterDAG
 {
 public:
+	// Mesh分簇
 	bool AddMesh(const Mesh& InputMesh);
 
+	// ClusterLOD生成
+	void ReduceMesh(uint32_t MeshIndex);
+
+
 	std::vector<FCluster> Clusters;
-	// Each input mesh stores its cluster indexes into Clusters.
-	std::vector<std::vector<uint32_t>> MeshInput;
+	std::vector<FClusterGroup> Groups;
+
+	// 一个DAG是支持多个Mesh输入的，用MeshInput表示每个Mesh占了哪些Cluster
+	std::vector<std::vector<FClusterRef>> MeshInput;
 	float SurfaceArea = 0.0f;
+
+private:
+	void GroupTriangleClusters(const std::vector<FClusterRef>& LevelClusters);
+	void ReduceGroup(FClusterGroup& Group, uint32_t GroupIndex, std::vector<FClusterRef>& OutParents);
 };
 
 } // namespace Nanite

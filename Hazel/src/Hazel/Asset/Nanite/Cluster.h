@@ -36,6 +36,9 @@ public:
 	AxisAlignedBox Bounds;
 	float EdgeLength = 0.0f;
 	float SurfaceArea = 0.0f;
+	AxisAlignedBox LODBounds;
+	float LODError = 0.0f;
+	uint32_t GeneratingGroupIndex = ~0u;
 };
 
 } // namespace Nanite
