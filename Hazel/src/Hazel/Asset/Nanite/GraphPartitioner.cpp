@@ -149,7 +149,7 @@ bool FGraphPartitioner::PartitionGraph(FGraphData& Graph, std::vector<uint32_t>&
 	}
 
 	const int32_t TargetSize = (MinPartitionSize + MaxPartitionSize) / 2;
-	const int32_t TargetCount = std::max(2, (Graph.Num + TargetSize / 2) / TargetSize);
+	const int32_t TargetCount = std::max(2, (Graph.Num - 1) / TargetSize + 1);
 	const real_t LeftFraction = static_cast<real_t>(TargetCount / 2) / TargetCount;
 	std::vector<idx_t> PartIds(Graph.Num);
 
@@ -159,13 +159,9 @@ bool FGraphPartitioner::PartitionGraph(FGraphData& Graph, std::vector<uint32_t>&
 		idx_t NumParts = 2;
 		idx_t CutCost = 0;
 		real_t PartWeights[] = { LeftFraction, 1.0f - LeftFraction };
-		idx_t Options[METIS_NOPTIONS];
-		METIS_SetDefaultOptions(Options);
-		Options[METIS_OPTION_UFACTOR] = TargetCount >= 128 || MaxPartitionSize / MinPartitionSize > 1 ? 200 : 1;
-
 		const int Result = METIS_PartGraphRecursive(&Graph.Num, &NumConstraints,
 			Graph.AdjacencyOffset.data(), Graph.Adjacency.data(), nullptr, nullptr,
-			Graph.AdjacencyCost.data(), &NumParts, PartWeights, nullptr, Options, &CutCost, PartIds.data());
+			Graph.AdjacencyCost.data(), &NumParts, PartWeights, nullptr, nullptr, &CutCost, PartIds.data());
 		if (Result != METIS_OK)
 		{
 			LOG_ERROR("[Nanite] METIS failed to partition {} nodes (error {}).", Graph.Num, Result);
@@ -182,19 +178,28 @@ bool FGraphPartitioner::PartitionGraph(FGraphData& Graph, std::vector<uint32_t>&
 		std::fill(PartIds.begin() + LeftCount, PartIds.end(), 1);
 	}
 
-	// Make both sides contiguous in Indexes, preserving the previous order within each side.
-	std::vector<int32_t> OldToNew(Graph.Num);
-	std::vector<int32_t> NewToOld(Graph.Num);
-	std::vector<uint32_t> NewIndexes(Graph.Num);
-	int32_t NextNode[] = { 0, LeftCount };
-	for (int32_t OldNode = 0; OldNode < Graph.Num; ++OldNode)
+	// Each misplaced node swaps exactly once, so this permutation is its own inverse.
+	std::vector<int32_t> SwapTo(Graph.Num);
+	int32_t Right = Graph.Num - 1;
+	for (int32_t Left = 0; Left < LeftCount; ++Left)
 	{
-		const int32_t NewNode = NextNode[PartIds[OldNode]]++;
-		OldToNew[OldNode] = NewNode;
-		NewToOld[NewNode] = OldNode;
-		NewIndexes[NewNode] = PartitionedIndexes[Graph.Offset + OldNode];
+		if (PartIds[Left] == 0)
+		{
+			SwapTo[Left] = Left;
+			continue;
+		}
+		while (PartIds[Right] == 1)
+		{
+			SwapTo[Right] = Right;
+			--Right;
+		}
+		std::swap(PartitionedIndexes[Graph.Offset + Left], PartitionedIndexes[Graph.Offset + Right]);
+		SwapTo[Left] = Right;
+		SwapTo[Right] = Left;
+		--Right;
 	}
-	std::copy(NewIndexes.begin(), NewIndexes.end(), PartitionedIndexes.begin() + Graph.Offset);
+	for (; Right >= LeftCount; --Right)
+		SwapTo[Right] = Right;
 
 	const int32_t Boundaries[] = { 0, LeftCount, Graph.Num };
 	for (int32_t Side = 0; Side < 2; ++Side)
@@ -214,10 +219,10 @@ bool FGraphPartitioner::PartitionGraph(FGraphData& Graph, std::vector<uint32_t>&
 		for (int32_t Node = Begin; Node < End; ++Node)
 		{
 			Child.AdjacencyOffset.push_back(static_cast<int32_t>(Child.Adjacency.size()));
-			const int32_t OldNode = NewToOld[Node];
+			const int32_t OldNode = SwapTo[Node];
 			for (int32_t Edge = Graph.AdjacencyOffset[OldNode]; Edge < Graph.AdjacencyOffset[OldNode + 1]; ++Edge)
 			{
-				const int32_t Neighbor = OldToNew[Graph.Adjacency[Edge]];
+				const int32_t Neighbor = SwapTo[Graph.Adjacency[Edge]];
 				if (Neighbor >= Begin && Neighbor < End)
 				{
 					Child.Adjacency.push_back(Neighbor - Begin);

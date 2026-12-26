@@ -14,6 +14,10 @@ using FClusterRef = uint32_t;
 
 struct FClusterGroup
 {
+	static constexpr uint32_t GroupSize = 32;
+	uint32_t MipLevel = 0;
+	bool Terminal = false;
+
 	// 构成Group的Cluster集合
 	std::vector<FClusterRef> Children;
 	AxisAlignedBox Bounds;
@@ -43,7 +47,7 @@ public:
 
 private:
 	void GroupTriangleClusters(const std::vector<FClusterRef>& LevelClusters);
-	void ReduceGroup(FClusterGroup& Group, uint32_t GroupIndex, std::vector<FClusterRef>& OutParents);
+	bool ReduceGroup(uint32_t GroupIndex, std::vector<FClusterRef>& OutParents);
 };
 
 } // namespace Nanite

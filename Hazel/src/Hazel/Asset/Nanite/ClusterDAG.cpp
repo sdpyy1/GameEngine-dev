@@ -9,6 +9,7 @@
 #include <array>
 #include <cmath>
 #include <iterator>
+#include <limits>
 #include <memory>
 #include <unordered_map>
 #include <utility>
@@ -18,89 +19,125 @@ namespace Nanite {
 
 namespace {
 
-constexpr int32_t SharedEdgeCost = 4 * 65;
-
-FAdjacency BuildTriangleAdjacency(const Mesh& InputMesh)
+// Assimp generates one normal per face for untextured OBJ triangle soups.
+// Weld their positions during reduction and restore flat shading on the result.
+bool HasFaceNormals(const Mesh& Input)
 {
-	const uint32_t IndexCount = static_cast<uint32_t>(InputMesh.index.size());
-	FAdjacency Adjacency(IndexCount);
-	FEdgeHash EdgeHash;
+	if (Input.normal.empty() || Input.position.size() != Input.index.size() ||
+		!Input.texCoord.empty() || !Input.tangent.empty() || !Input.color.empty() ||
+		!Input.boneIndex.empty() || !Input.boneWeight.empty())
+		return false;
 
-	auto GetPosition = [&InputMesh](uint32_t EdgeIndex)
+	for (size_t i = 0; i < Input.index.size(); i += 3)
 	{
-		return InputMesh.position[InputMesh.index[EdgeIndex]];
-	};
-
-	for (uint32_t EdgeIndex = 0; EdgeIndex < IndexCount; ++EdgeIndex)
-		EdgeHash.Add(EdgeIndex, GetPosition);
-
-	std::vector<std::pair<int32_t, int32_t>> NonManifoldMatches;
-	for (uint32_t EdgeIndex = 0; EdgeIndex < IndexCount; ++EdgeIndex)
-	{
-		std::vector<std::pair<int32_t, int32_t>> MatchingEdges;
-		EdgeHash.ForAllMatching(
-			EdgeIndex,
-			GetPosition,
-			[&MatchingEdges](int32_t EdgeIndex0, int32_t EdgeIndex1)
-			{
-				MatchingEdges.emplace_back(EdgeIndex0, EdgeIndex1);
-			});
-
-		if (MatchingEdges.size() == 1)
-		{
-			Adjacency.Direct[EdgeIndex] = MatchingEdges.front().second;
-		}
-		else if (MatchingEdges.size() > 1)
-		{
-			Adjacency.Direct[EdgeIndex] = -2;
-			NonManifoldMatches.insert(NonManifoldMatches.end(), MatchingEdges.begin(), MatchingEdges.end());
-		}
+		const auto A = Input.index[i], B = Input.index[i + 1], C = Input.index[i + 2];
+		const auto& Normal = Input.normal[A];
+		if (Normal != Input.normal[B] || Normal != Input.normal[C])
+			return false;
+		const auto Cross = glm::cross(Input.position[B] - Input.position[A], Input.position[C] - Input.position[A]);
+		if (glm::dot(Cross, Normal) < 0.9999f * glm::length(Cross))
+			return false;
 	}
+	return true;
+}
 
-	std::sort(NonManifoldMatches.begin(), NonManifoldMatches.end());
-	for (const auto& Edge : NonManifoldMatches)
-		Adjacency.Link(static_cast<uint32_t>(Edge.first), static_cast<uint32_t>(Edge.second));
+void RestoreFaceNormals(Mesh& Geometry)
+{
+	std::vector<glm::vec3> Positions;
+	Positions.reserve(Geometry.index.size());
+	Geometry.normal.reserve(Geometry.index.size());
+	for (uint32_t i = 0; i < Geometry.index.size(); i += 3)
+	{
+		const auto& A = Geometry.position[Geometry.index[i]];
+		const auto& B = Geometry.position[Geometry.index[i + 1]];
+		const auto& C = Geometry.position[Geometry.index[i + 2]];
+		const auto Cross = glm::cross(B - A, C - A);
+		const float Length = glm::length(Cross);
+		Geometry.normal.insert(Geometry.normal.end(), 3, Length > 0 ? Cross / Length : glm::vec3(0.0f));
+		Positions.insert(Positions.end(), { A, B, C });
+		Geometry.index[i] = i;
+		Geometry.index[i + 1] = i + 1;
+		Geometry.index[i + 2] = i + 2;
+	}
+	Geometry.position = std::move(Positions);
+}
 
+struct FEdgeVertex
+{
+	glm::vec3 Position;
+	glm::vec3 Normal;
+	glm::vec2 UV;
+
+	bool operator==(const FEdgeVertex& Other) const
+	{
+		return Position == Other.Position && Normal == Other.Normal && UV == Other.UV;
+	}
+};
+
+// Match opposite half edges only. Hash positions first, then check both
+// endpoints including normal and UV so coincident seams stay disconnected.
+template<typename GetVertex, typename Match>
+void MatchEdges(uint32_t Count, GetVertex Vertex, Match OnMatch)
+{
+	std::unordered_multimap<uint64_t, uint32_t> Edges;
+	Edges.reserve(Count);
+	for (uint32_t Edge = 0; Edge < Count; ++Edge)
+	{
+		const FEdgeVertex A = Vertex(Edge, false);
+		const FEdgeVertex B = Vertex(Edge, true);
+		if (A.Position == B.Position)
+			continue;
+		const uint64_t From = HashPosition(A.Position);
+		const uint64_t To = HashPosition(B.Position);
+		const auto Range = Edges.equal_range((To << 32) | From);
+		for (auto It = Range.first; It != Range.second; ++It)
+		{
+			const uint32_t Other = It->second;
+			if (A == Vertex(Other, true) && B == Vertex(Other, false))
+				OnMatch(Edge, Other);
+		}
+		Edges.emplace((From << 32) | To, Edge);
+	}
+}
+
+FAdjacency BuildTriangleAdjacency(const Mesh& Input, bool FlatShaded)
+{
+	const uint32_t Count = static_cast<uint32_t>(Input.index.size());
+	FAdjacency Adjacency(Count);
+	MatchEdges(Count, [&](uint32_t Edge, bool End) -> FEdgeVertex
+	{
+		const auto V = Input.index[End ? Cycle3(Edge) : Edge];
+		return { Input.position[V], FlatShaded || Input.normal.empty() ? glm::vec3(0) : Input.normal[V],
+			Input.texCoord.empty() ? glm::vec2(0) : Input.texCoord[V] };
+	}, [&](uint32_t A, uint32_t B)
+	{
+		if (A / 3 != B / 3)
+			Adjacency.Link(A, B);
+	});
 	return Adjacency;
 }
 
-FDisjointSet BuildTriangleComponents(const FAdjacency& Adjacency, uint32_t TriangleCount)
+void AddNeighbors(const FGraphPartitioner& Partitioner, FGraphPartitioner::FGraphData& Graph,
+	std::vector<uint32_t>& Neighbors)
 {
-	FDisjointSet DisjointSet(TriangleCount);
-	for (uint32_t EdgeIndex = 0; EdgeIndex < TriangleCount * 3; ++EdgeIndex)
+	// METIS expects one entry per neighbor. Sum the weights of multiple shared edges.
+	std::sort(Neighbors.begin(), Neighbors.end());
+	for (size_t First = 0; First < Neighbors.size();)
 	{
-		Adjacency.ForAll(EdgeIndex, [&DisjointSet](uint32_t EdgeIndex0, uint32_t EdgeIndex1)
-		{
-			const uint32_t TriangleIndex0 = EdgeIndex0 / 3;
-			const uint32_t TriangleIndex1 = EdgeIndex1 / 3;
-			if (TriangleIndex0 > TriangleIndex1)
-				DisjointSet.UnionSequential(TriangleIndex0, TriangleIndex1);
-		});
+		const uint32_t Neighbor = Neighbors[First];
+		size_t End = First + 1;
+		while (End < Neighbors.size() && Neighbors[End] == Neighbor)
+			++End;
+		Partitioner.AddAdjacency(Graph, Neighbor, static_cast<int32_t>(End - First));
+		First = End;
 	}
-	return DisjointSet;
 }
 
-bool BuildTriangleClusters(const Mesh& InputMesh, std::vector<FCluster>& OutClusters)
+bool BuildTriangleClusters(const Mesh& InputMesh, bool FlatShaded, std::vector<FCluster>& OutClusters)
 {
 	const uint32_t TriangleCount = InputMesh.TriangleNum();
-	const FAdjacency Adjacency = BuildTriangleAdjacency(InputMesh);
-	FDisjointSet Components = BuildTriangleComponents(Adjacency, TriangleCount);
+	const FAdjacency Adjacency = BuildTriangleAdjacency(InputMesh, FlatShaded);
 	FGraphPartitioner Partitioner(TriangleCount, FCluster::ClusterSize - 4, FCluster::ClusterSize);
-	std::vector<glm::vec3> Centers(TriangleCount);
-	std::vector<float> SizeSquared(TriangleCount);
-	for (uint32_t Index = 0; Index < TriangleCount; ++Index)
-	{
-		const uint32_t Corner = Index * 3;
-		const glm::vec3& A = InputMesh.position[InputMesh.index[Corner]];
-		const glm::vec3& B = InputMesh.position[InputMesh.index[Corner + 1]];
-		const glm::vec3& C = InputMesh.position[InputMesh.index[Corner + 2]];
-		Centers[Index] = (A + B + C) / 3.0f;
-		const glm::vec3 AB = B - A;
-		const glm::vec3 BC = C - B;
-		const glm::vec3 CA = A - C;
-		SizeSquared[Index] = std::max({ glm::dot(AB, AB), glm::dot(BC, BC), glm::dot(CA, CA) });
-	}
-	Partitioner.BuildLocalityLinks(Components, Centers, SizeSquared);
 
 	auto Graph = std::unique_ptr<FGraphPartitioner::FGraphData>(Partitioner.NewGraph(TriangleCount * 3));
 	std::vector<uint32_t> AdjacentTriangles;
@@ -120,18 +157,7 @@ bool BuildTriangleClusters(const Mesh& InputMesh, std::vector<FCluster>& OutClus
 				});
 		}
 
-		// METIS expects one entry per neighbor. Sum the weights of multiple shared edges.
-		std::sort(AdjacentTriangles.begin(), AdjacentTriangles.end());
-		for (size_t First = 0; First < AdjacentTriangles.size();)
-		{
-			const uint32_t Neighbor = AdjacentTriangles[First];
-			size_t End = First + 1;
-			while (End < AdjacentTriangles.size() && AdjacentTriangles[End] == Neighbor)
-				++End;
-			Partitioner.AddAdjacency(*Graph, Neighbor, static_cast<int32_t>(End - First) * SharedEdgeCost);
-			First = End;
-		}
-		Partitioner.AddLocalityLinks(*Graph, TriangleIndex);
+		AddNeighbors(Partitioner, *Graph, AdjacentTriangles);
 	}
 	Graph->AdjacencyOffset[TriangleCount] = static_cast<int32_t>(Graph->Adjacency.size());
 	if (!Partitioner.PartitionStrict(*Graph))
@@ -141,7 +167,7 @@ bool BuildTriangleClusters(const Mesh& InputMesh, std::vector<FCluster>& OutClus
 	for (const FGraphPartitioner::FRange& Range : Partitioner.Ranges)
 	{
 		OutClusters.emplace_back(InputMesh, Range.Begin, Range.End,
-			Partitioner.Indexes, Partitioner.SortedTo, Adjacency);
+			Partitioner.Indexes, Partitioner.SortedTo, Adjacency).FlatShaded = FlatShaded;
 	}
 	return true;
 }
@@ -163,9 +189,9 @@ struct FMergeVertexKeyHash
 {
 	size_t operator()(const FMergeVertexKey& Key) const
 	{
-		size_t Hash = 0;
-		for (uint32_t Index = 0; Index < Key.Count; ++Index)
-			Hash = Hash * 16777619u ^ Key.Bits[Index];
+		uint32_t Hash = 0;
+		for (uint32_t i = 0; i < Key.Count; ++i)
+			Hash = MurmurFinalize32(Hash ^ Key.Bits[i]);
 		return Hash;
 	}
 };
@@ -195,7 +221,9 @@ float SimplifyMesh(Mesh& InputMesh, uint32_t TargetTriangleCount)
 	const float* Positions = &InputMesh.position.front().x;
 	const size_t VertexCount = InputMesh.position.size();
 	float Error = 0.0f;
-	constexpr float TargetError = 1.0f;
+	// Bound the relative error as well as the count. With locked borders
+	// a coarse group may otherwise collapse most of its interior.
+	constexpr float TargetError = 0.02f;
 	const size_t NewIndexCount = meshopt_simplify(
 		SimplifiedIndexes.data(), InputMesh.index.data(), InputMesh.index.size(),
 		Positions, VertexCount, sizeof(glm::vec3),
@@ -221,8 +249,8 @@ Mesh MergeClusters(const FClusterDAG& DAG, const FClusterGroup& Group)
 		{
 			FMergeVertexKey VertexKey;
 			AppendMergeVertexValue(VertexKey, Child.Positions[VertexIndex]);
-			if (!Child.Normals.empty()) AppendMergeVertexValue(VertexKey, Child.Normals[VertexIndex]);
-			if (!Child.Tangents.empty()) AppendMergeVertexValue(VertexKey, Child.Tangents[VertexIndex]);
+			if (!Child.FlatShaded && !Child.Normals.empty()) AppendMergeVertexValue(VertexKey, Child.Normals[VertexIndex]);
+			if (!Child.Tangents.empty()) AppendMergeVertexValue(VertexKey, Child.Tangents[VertexIndex].w);
 			if (!Child.TexCoords.empty()) AppendMergeVertexValue(VertexKey, Child.TexCoords[VertexIndex]);
 			if (!Child.Colors.empty()) AppendMergeVertexValue(VertexKey, Child.Colors[VertexIndex]);
 			if (!Child.BoneIndices.empty()) AppendMergeVertexValue(VertexKey, Child.BoneIndices[VertexIndex]);
@@ -235,7 +263,7 @@ Mesh MergeClusters(const FClusterDAG& DAG, const FClusterGroup& Group)
 				continue;
 
 			Merged.position.push_back(Child.Positions[VertexIndex]);
-			if (!Child.Normals.empty()) Merged.normal.push_back(Child.Normals[VertexIndex]);
+			if (!Child.FlatShaded && !Child.Normals.empty()) Merged.normal.push_back(Child.Normals[VertexIndex]);
 			if (!Child.Tangents.empty()) Merged.tangent.push_back(Child.Tangents[VertexIndex]);
 			if (!Child.TexCoords.empty()) Merged.texCoord.push_back(Child.TexCoords[VertexIndex]);
 			if (!Child.Colors.empty()) Merged.color.push_back(Child.Colors[VertexIndex]);
@@ -249,52 +277,6 @@ Mesh MergeClusters(const FClusterDAG& DAG, const FClusterGroup& Group)
 	return Merged;
 }
 
-struct FClusterEdgeKey
-{
-	std::array<uint32_t, 6> Bits{};
-
-	bool operator==(const FClusterEdgeKey& Other) const
-	{
-		return Bits == Other.Bits;
-	}
-};
-
-struct FClusterEdgeKeyHash
-{
-	size_t operator()(const FClusterEdgeKey& Key) const
-	{
-		size_t Hash = 0;
-		for (uint32_t Value : Key.Bits)
-			Hash = Hash * 16777619u ^ Value;
-		return Hash;
-	}
-};
-
-FClusterEdgeKey MakeClusterEdgeKey(const glm::vec3& A, const glm::vec3& B)
-{
-	std::array<uint32_t, 3> ABits;
-	std::array<uint32_t, 3> BBits;
-	std::memcpy(ABits.data(), &A, sizeof(ABits));
-	std::memcpy(BBits.data(), &B, sizeof(BBits));
-	for (uint32_t& Bits : ABits)
-	{
-		if ((Bits & 0x7fffffffu) == 0)
-			Bits = 0;
-	}
-	for (uint32_t& Bits : BBits)
-	{
-		if ((Bits & 0x7fffffffu) == 0)
-			Bits = 0;
-	}
-	if (ABits > BBits)
-		std::swap(ABits, BBits);
-
-	FClusterEdgeKey Key;
-	std::copy(ABits.begin(), ABits.end(), Key.Bits.begin());
-	std::copy(BBits.begin(), BBits.end(), Key.Bits.begin() + 3);
-	return Key;
-}
-
 } // namespace
 
 
@@ -303,7 +285,19 @@ FClusterEdgeKey MakeClusterEdgeKey(const glm::vec3& A, const glm::vec3& B)
 bool FClusterDAG::AddMesh(const Mesh& InputMesh)
 {
 	std::vector<FCluster> NewClusters;
-	if (!BuildTriangleClusters(InputMesh, NewClusters))
+	const size_t VertexCount = InputMesh.position.size();
+	const auto Valid = [VertexCount](const auto& Stream) { return Stream.empty() || Stream.size() == VertexCount; };
+	if (InputMesh.index.empty() || InputMesh.index.size() % 3 != 0 ||
+		InputMesh.index.size() > std::numeric_limits<int32_t>::max() ||
+		!Valid(InputMesh.normal) || !Valid(InputMesh.tangent) || !Valid(InputMesh.texCoord) ||
+		!Valid(InputMesh.color) || !Valid(InputMesh.boneIndex) || !Valid(InputMesh.boneWeight) ||
+		std::any_of(InputMesh.index.begin(), InputMesh.index.end(), [VertexCount](uint32_t i) { return i >= VertexCount; }))
+	{
+		LOG_ERROR("[Nanite] Invalid triangle indices or vertex streams ({} vertices, {} indices).", VertexCount, InputMesh.index.size());
+		return false;
+	}
+
+	if (!BuildTriangleClusters(InputMesh, HasFaceNormals(InputMesh), NewClusters))
 		return false;
 
 	const uint32_t BaseCluster = static_cast<uint32_t>(Clusters.size());
@@ -329,31 +323,44 @@ bool FClusterDAG::AddMesh(const Mesh& InputMesh)
 
 void FClusterDAG::ReduceMesh(uint32_t MeshIndex)
 {
-	std::vector<FClusterRef> LevelClusters = MeshInput[MeshIndex];
-	uint32_t LODLevel = 0;
-	LODLevels[MeshIndex].push_back(LevelClusters);
-	while (LevelClusters.size() > 1)
+	if (MeshIndex >= MeshInput.size() || !LODLevels[MeshIndex].empty())
+		return;
+
+	auto& Levels = LODLevels[MeshIndex];
+	std::vector<FClusterRef> Active = MeshInput[MeshIndex];
+	std::vector<FClusterRef> TerminalClusters;
+	Levels.push_back(Active);
+	while (!Active.empty())
 	{
 		const size_t GroupOffset = Groups.size();
-		GroupTriangleClusters(LevelClusters);
-		std::vector<FClusterRef> NextLevel;
-		for (size_t GroupIndex = GroupOffset; GroupIndex < Groups.size(); ++GroupIndex)
+		GroupTriangleClusters(Active);
+		std::vector<FClusterRef> Parents;
+		for (size_t Index = GroupOffset; Index < Groups.size(); ++Index)
 		{
-			std::vector<FClusterRef> Parents;
-			ReduceGroup(Groups[GroupIndex], static_cast<uint32_t>(GroupIndex), Parents);
-			NextLevel.insert(NextLevel.end(), Parents.begin(), Parents.end());
+			if (!ReduceGroup(static_cast<uint32_t>(Index), Parents))
+			{
+				// A terminal group has no parents. Keep its geometry in every
+				// coarser fixed-LOD preview without reducing it a second time.
+				auto& Group = Groups[Index];
+				Group.Terminal = true;
+				Group.ParentLODError = std::numeric_limits<float>::infinity();
+				TerminalClusters.insert(TerminalClusters.end(), Group.Children.begin(), Group.Children.end());
+			}
 		}
 
-		LOG_INFO("[Nanite] Mesh {} LOD {}: {} groups, {} clusters.",
-			MeshIndex, LODLevel, Groups.size() - GroupOffset, NextLevel.size());
-		++LODLevel;
-
-		if (NextLevel.empty() || NextLevel.size() >= LevelClusters.size())
+		LOG_INFO("[Nanite] Mesh {} LOD {}: {} active clusters, {} groups, {} parents, {} terminal clusters.",
+			MeshIndex, Levels.size() - 1, Active.size(), Groups.size() - GroupOffset,
+			Parents.size(), TerminalClusters.size());
+		if (Parents.empty())
 			break;
-		LevelClusters = std::move(NextLevel);
-		LODLevels[MeshIndex].push_back(LevelClusters);
+
+		// Every successful group cuts at least 10% of its triangles. The
+		// cluster count alone can stay constant even when reduction succeeds.
+		Active = std::move(Parents);
+		auto& Preview = Levels.emplace_back(Active);
+		Preview.insert(Preview.end(), TerminalClusters.begin(), TerminalClusters.end());
 	}
-	MeshInput[MeshIndex] = std::move(LevelClusters);
+	MeshInput[MeshIndex] = Levels.back();
 }
 
 bool FClusterDAG::BuildMeshForLOD(uint32_t MeshIndex, uint32_t LODLevel, Mesh& OutMesh,
@@ -411,156 +418,115 @@ bool FClusterDAG::BuildMeshForLOD(uint32_t MeshIndex, uint32_t LODLevel, Mesh& O
 
 void FClusterDAG::GroupTriangleClusters(const std::vector<FClusterRef>& LevelClusters)
 {
-	constexpr size_t MaxGroupSize = 32;
-	if (LevelClusters.size() <= MaxGroupSize)
+	constexpr uint32_t MaxGroupSize = FClusterGroup::GroupSize;
+	const uint32_t Count = static_cast<uint32_t>(LevelClusters.size());
+	if (Count <= MaxGroupSize)
 	{
-		FClusterGroup& Group = Groups.emplace_back();
-		Group.Children = LevelClusters;
+		Groups.emplace_back().Children = LevelClusters;
 		return;
 	}
 
-	FGraphPartitioner Partitioner(static_cast<uint32_t>(LevelClusters.size()), 8, MaxGroupSize);
-
-	std::unordered_map<FClusterEdgeKey, std::vector<uint32_t>, FClusterEdgeKeyHash> EdgeOwners;
-	for (uint32_t LocalCluster = 0; LocalCluster < LevelClusters.size(); ++LocalCluster)
+	struct FEdgeRef { uint32_t Owner, Edge; };
+	std::vector<FEdgeRef> Edges;
+	for (uint32_t Owner = 0; Owner < Count; ++Owner)
 	{
-		const FCluster& Cluster = Clusters[LevelClusters[LocalCluster]];
-		for (uint32_t EdgeIndex = 0; EdgeIndex < Cluster.Indexes.size(); ++EdgeIndex)
+		const FCluster& Cluster = Clusters[LevelClusters[Owner]];
+		for (uint32_t Edge = 0; Edge < Cluster.Indexes.size(); ++Edge)
 		{
-			if (EdgeIndex >= Cluster.ExternalEdges.size() || Cluster.ExternalEdges[EdgeIndex] == 0)
-				continue;
-
-			const uint32_t NextEdgeIndex = Cycle3(EdgeIndex);
-			const glm::vec3& A = Cluster.Positions[Cluster.Indexes[EdgeIndex]];
-			const glm::vec3& B = Cluster.Positions[Cluster.Indexes[NextEdgeIndex]];
-			EdgeOwners[MakeClusterEdgeKey(A, B)].push_back(LocalCluster);
+			// Parents were partitioned separately per group. Their open edges
+			// can have neighbors in another group's parent mesh.
+			if (Cluster.ExternalEdges[Edge] || Cluster.MipLevel > 0)
+				Edges.push_back({ Owner, Edge });
 		}
 	}
 
-	std::unordered_map<uint64_t, int32_t> PairCosts;
-	for (const auto& Pair : EdgeOwners)
+	std::vector<std::vector<uint32_t>> Neighbors(Count);
+	MatchEdges(static_cast<uint32_t>(Edges.size()), [&](uint32_t Index, bool End) -> FEdgeVertex
 	{
-		std::vector<uint32_t> Owners = Pair.second;
-		std::sort(Owners.begin(), Owners.end());
-		Owners.erase(std::unique(Owners.begin(), Owners.end()), Owners.end());
-		for (size_t First = 0; First < Owners.size(); ++First)
+		const auto [Owner, Edge] = Edges[Index];
+		const FCluster& C = Clusters[LevelClusters[Owner]];
+		const auto V = C.Indexes[End ? Cycle3(Edge) : Edge];
+		return { C.Positions[V], C.FlatShaded || C.Normals.empty() ? glm::vec3(0) : C.Normals[V],
+			C.TexCoords.empty() ? glm::vec2(0) : C.TexCoords[V] };
+	}, [&](uint32_t First, uint32_t Second)
+	{
+		const uint32_t A = Edges[First].Owner, B = Edges[Second].Owner;
+		if (A != B)
 		{
-			for (size_t Second = First + 1; Second < Owners.size(); ++Second)
-			{
-				const uint32_t A = Owners[First];
-				const uint32_t B = Owners[Second];
-				const uint64_t EdgeKey = (uint64_t(A) << 32u) | B;
-				PairCosts[EdgeKey] += SharedEdgeCost;
-			}
+			Neighbors[A].push_back(B);
+			Neighbors[B].push_back(A);
 		}
-	}
+	});
 
-	std::vector<std::vector<std::pair<uint32_t, int32_t>>> ClusterAdjacency(LevelClusters.size());
-	for (const auto& [EdgeKey, Cost] : PairCosts)
-	{
-		const uint32_t A = static_cast<uint32_t>(EdgeKey >> 32u);
-		const uint32_t B = static_cast<uint32_t>(EdgeKey);
-		ClusterAdjacency[A].emplace_back(B, Cost);
-		ClusterAdjacency[B].emplace_back(A, Cost);
-	}
-
-	FDisjointSet Components(static_cast<uint32_t>(LevelClusters.size()));
-	std::vector<glm::vec3> Centers(LevelClusters.size());
-	std::vector<float> SizeSquared(LevelClusters.size());
-	for (uint32_t Index = 0; Index < LevelClusters.size(); ++Index)
-	{
-		const auto& Cluster = Clusters[LevelClusters[Index]];
-		Centers[Index] = Cluster.Bounds.GetCenter();
-		const glm::vec3 Extent = Cluster.Bounds.GetHalfExtent() * 2.0f;
-		SizeSquared[Index] = glm::dot(Extent, Extent);
-		std::sort(ClusterAdjacency[Index].begin(), ClusterAdjacency[Index].end());
-		for (const auto& Neighbor : ClusterAdjacency[Index])
-		{
-			if (Neighbor.first < Index)
-				Components.UnionSequential(Index, Neighbor.first);
-		}
-	}
-	Partitioner.BuildLocalityLinks(Components, Centers, SizeSquared);
-
-	auto Graph = std::unique_ptr<FGraphPartitioner::FGraphData>(
-		Partitioner.NewGraph(static_cast<uint32_t>(PairCosts.size() * 2)));
-	for (uint32_t Node = 0; Node < LevelClusters.size(); ++Node)
+	FGraphPartitioner Partitioner(Count, MaxGroupSize - 4, MaxGroupSize);
+	auto Graph = std::unique_ptr<FGraphPartitioner::FGraphData>(Partitioner.NewGraph(Count * 6));
+	for (uint32_t Node = 0; Node < Count; ++Node)
 	{
 		Graph->AdjacencyOffset[Node] = static_cast<int32_t>(Graph->Adjacency.size());
-		const uint32_t ClusterIndex = Partitioner.Indexes[Node];
-		for (const auto& [Neighbor, Cost] : ClusterAdjacency[ClusterIndex])
-			Partitioner.AddAdjacency(*Graph, Neighbor, Cost);
-		Partitioner.AddLocalityLinks(*Graph, ClusterIndex);
+		AddNeighbors(Partitioner, *Graph, Neighbors[Node]);
 	}
-	Graph->AdjacencyOffset[LevelClusters.size()] = static_cast<int32_t>(Graph->Adjacency.size());
+	Graph->AdjacencyOffset[Count] = static_cast<int32_t>(Graph->Adjacency.size());
 	if (!Partitioner.PartitionStrict(*Graph))
 	{
-		for (size_t Begin = 0; Begin < LevelClusters.size(); Begin += MaxGroupSize)
-		{
-			const size_t End = std::min(Begin + MaxGroupSize, LevelClusters.size());
-			FClusterGroup& Group = Groups.emplace_back();
-			for (size_t Node = Begin; Node < End; ++Node)
-				Group.Children.push_back(LevelClusters[Partitioner.Indexes[Node]]);
-		}
+		for (uint32_t Begin = 0; Begin < Count; Begin += MaxGroupSize)
+			Groups.emplace_back().Children.assign(LevelClusters.begin() + Begin,
+				LevelClusters.begin() + std::min(Begin + MaxGroupSize, Count));
 		return;
 	}
 
-	for (const FGraphPartitioner::FRange& Range : Partitioner.Ranges)
+	for (const auto& Range : Partitioner.Ranges)
 	{
-		FClusterGroup& Group = Groups.emplace_back();
+		auto& Group = Groups.emplace_back();
 		for (int32_t Index = Range.Begin; Index < Range.End; ++Index)
 			Group.Children.push_back(LevelClusters[Partitioner.Indexes[Index]]);
 	}
 }
 
-void FClusterDAG::ReduceGroup(FClusterGroup& Group, uint32_t GroupIndex,
-	std::vector<FClusterRef>& OutParents)
+bool FClusterDAG::ReduceGroup(uint32_t GroupIndex, std::vector<FClusterRef>& OutParents)
 {
-	if (Group.Children.empty())
-		return;
-
-	bool HasBounds = false;
-	for (FClusterRef ChildRef : Group.Children)
+	auto& Group = Groups[GroupIndex];
+	const auto& First = Clusters[Group.Children.front()];
+	Group.MipLevel = First.MipLevel;
+	Group.Bounds = First.Bounds;
+	Group.LODBounds = First.LODBounds;
+	for (FClusterRef Ref : Group.Children)
 	{
-		const FCluster& Child = Clusters[ChildRef];
-		if (!HasBounds)
-		{
-			Group.Bounds = Child.Bounds;
-			Group.LODBounds = Child.LODBounds;
-			HasBounds = true;
-		}
-		else
-		{
-			Group.Bounds.Merge(Child.Bounds);
-			Group.LODBounds.Merge(Child.LODBounds);
-		}
+		auto& Child = Clusters[Ref];
+		Child.GroupIndex = GroupIndex;
+		Group.Bounds.Merge(Child.Bounds);
+		Group.LODBounds.Merge(Child.LODBounds);
 		Group.ParentLODError = std::max(Group.ParentLODError, Child.LODError);
 	}
+	if (Group.Children.size() == 1)
+		return false;
 
 	Mesh Merged = MergeClusters(*this, Group);
-	const uint32_t TargetTriangles = std::max<uint32_t>(1, Merged.TriangleNum() / 2);
-	const float SimplifyError = SimplifyMesh(Merged, TargetTriangles);
-	Group.ParentLODError = std::max(Group.ParentLODError, SimplifyError);
+	const uint32_t OriginalCount = Merged.TriangleNum();
+	const float Error = SimplifyMesh(Merged, std::max(1u, OriginalCount / 4));
+	if (uint64_t(Merged.TriangleNum()) * 10 > uint64_t(OriginalCount) * 9)
+		return false;
 
+	if (First.FlatShaded)
+		RestoreFaceNormals(Merged);
 	std::vector<FCluster> ParentClusters;
-	if (!BuildTriangleClusters(Merged, ParentClusters))
+	if (!BuildTriangleClusters(Merged, First.FlatShaded, ParentClusters) || ParentClusters.empty())
 	{
 		LOG_ERROR("[Nanite] Group {} could not partition its {} simplified triangles into parent clusters.",
 			GroupIndex, Merged.TriangleNum());
-		return;
+		return false;
 	}
 
-	const uint32_t BaseCluster = static_cast<uint32_t>(Clusters.size());
+	Group.ParentLODError = std::max(Group.ParentLODError, Error);
 	for (FCluster& Parent : ParentClusters)
 	{
+		Parent.MipLevel = Group.MipLevel + 1;
 		Parent.LODBounds = Group.LODBounds;
 		Parent.LODError = Group.ParentLODError;
 		Parent.GeneratingGroupIndex = GroupIndex;
-		Parent.EdgeLength = std::abs(Parent.EdgeLength);
-		OutParents.push_back(BaseCluster + static_cast<uint32_t>(OutParents.size()));
+		OutParents.push_back(static_cast<uint32_t>(Clusters.size()));
+		Clusters.push_back(std::move(Parent));
 	}
-	Clusters.insert(Clusters.end(), std::make_move_iterator(ParentClusters.begin()),
-		std::make_move_iterator(ParentClusters.end()));
+	return true;
 }
 
 } // namespace Nanite

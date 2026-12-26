@@ -38,6 +38,9 @@ public:
 	float SurfaceArea = 0.0f;
 	AxisAlignedBox LODBounds;
 	float LODError = 0.0f;
+	bool FlatShaded = false;
+	uint32_t MipLevel = 0;
+	uint32_t GroupIndex = ~0u;
 	uint32_t GeneratingGroupIndex = ~0u;
 };
 
