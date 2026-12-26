@@ -1,11 +1,129 @@
 #include "hzpch.h"
 #include "GraphPartitioner.h"
+#include "Hazel/Utils/TriangleUtils.h"
 
+#include <array>
 #include <metis.h>
+#include <tuple>
 #include <utility>
 
 namespace GameEngine {
 namespace Nanite {
+
+void FGraphPartitioner::SortByMorton(const std::vector<glm::vec3>& Centers)
+{
+	glm::vec3 BoundsMin = Centers.front();
+	glm::vec3 BoundsMax = BoundsMin;
+	for (const auto& Center : Centers)
+	{
+		BoundsMin = glm::min(BoundsMin, Center);
+		BoundsMax = glm::max(BoundsMax, Center);
+	}
+	const glm::vec3 Extent = BoundsMax - BoundsMin;
+	const float Longest = std::max({ Extent.x, Extent.y, Extent.z });
+	const float Scale = Longest > 0.0f ? Longest : 1.0f;
+
+	std::vector<uint32_t> SortKeys(Centers.size());
+	for (uint32_t Index = 0; Index < Centers.size(); ++Index)
+	{
+		const glm::vec3 Local = glm::clamp((Centers[Index] - BoundsMin) / Scale, 0.0f, 1.0f);
+		const glm::uvec3 Grid(Local * 1023.0f);
+		SortKeys[Index] = MortonCode3(Grid.x) | (MortonCode3(Grid.y) << 1) | (MortonCode3(Grid.z) << 2);
+	}
+	std::sort(Indexes.begin(), Indexes.end(), [&SortKeys](uint32_t A, uint32_t B)
+	{
+		return std::tie(SortKeys[A], A) < std::tie(SortKeys[B], B);
+	});
+	for (uint32_t Node = 0; Node < Indexes.size(); ++Node)
+		SortedTo[Indexes[Node]] = Node;
+}
+
+void FGraphPartitioner::BuildLocalityLinks(FDisjointSet& Components, const std::vector<glm::vec3>& Centers,
+	const std::vector<float>& SizeSquared)
+{
+	LocalityLinks.clear();
+	if (Indexes.empty())
+		return;
+	SortByMorton(Centers);
+
+	const int32_t Num = static_cast<int32_t>(Indexes.size());
+	std::vector<uint32_t> Islands(Num);
+	for (int32_t Node = 0; Node < Num; ++Node)
+		Islands[Node] = Components.Find(Indexes[Node]);
+	if (std::all_of(Islands.begin(), Islands.end(), [&](uint32_t Island) { return Island == Islands.front(); }))
+		return;
+
+	// A run is a contiguous span of the same component in Morton order.
+	std::vector<FRange> IslandRuns(Num);
+	for (int32_t Begin = 0; Begin < Num;)
+	{
+		int32_t End = Begin + 1;
+		while (End < Num && Islands[End] == Islands[Begin])
+			++End;
+		std::fill(IslandRuns.begin() + Begin, IslandRuns.begin() + End, FRange{ Begin, End });
+		Begin = End;
+	}
+
+	constexpr int32_t MaxRunLength = 128;
+	constexpr int32_t ScanSteps = 16;
+	constexpr size_t MaxLinks = 5;
+	constexpr float MaxDistanceInElementSizes = 2.0f;
+	LocalityLinks.resize(Num);
+	for (int32_t Node = 0; Node < Num; ++Node)
+	{
+		if (IslandRuns[Node].End - IslandRuns[Node].Begin >= MaxRunLength)
+			continue;
+
+		const uint32_t Index = Indexes[Node];
+		std::array<std::pair<float, uint32_t>, ScanSteps * 2> Candidates;
+		size_t Count = 0;
+		for (int32_t Step : { -1, 1 })
+		{
+			int32_t OtherNode = Node + Step;
+			for (int32_t Scan = 0; Scan < ScanSteps && OtherNode >= 0 && OtherNode < Num; ++Scan)
+			{
+				if (Islands[Node] == Islands[OtherNode])
+				{
+					const auto Run = IslandRuns[OtherNode];
+					OtherNode = Step > 0 ? Run.End : Run.Begin - 1;
+					continue;
+				}
+
+				const uint32_t Other = Indexes[OtherNode];
+				const glm::vec3 Delta = Centers[Index] - Centers[Other];
+				const float DistanceSquared = glm::dot(Delta, Delta);
+				const float LimitSquared = MaxDistanceInElementSizes * MaxDistanceInElementSizes *
+					std::max(SizeSquared[Index], SizeSquared[Other]);
+				if (DistanceSquared <= LimitSquared)
+					Candidates[Count++] = { DistanceSquared, Other };
+				OtherNode += Step;
+			}
+		}
+
+		const size_t NumLinks = std::min(Count, MaxLinks);
+		std::partial_sort(Candidates.begin(), Candidates.begin() + NumLinks, Candidates.begin() + Count);
+		for (size_t Link = 0; Link < NumLinks; ++Link)
+		{
+			const uint32_t Other = Candidates[Link].second;
+			LocalityLinks[Index].push_back(Other);
+			LocalityLinks[Other].push_back(Index);
+		}
+	}
+
+	for (auto& Links : LocalityLinks)
+	{
+		std::sort(Links.begin(), Links.end());
+		Links.erase(std::unique(Links.begin(), Links.end()), Links.end());
+	}
+}
+
+void FGraphPartitioner::AddLocalityLinks(FGraphData& Graph, uint32_t ElementIndex) const
+{
+	if (LocalityLinks.empty())
+		return;
+	for (uint32_t Neighbor : LocalityLinks[ElementIndex])
+		AddAdjacency(Graph, Neighbor, 1);
+}
 
 bool FGraphPartitioner::PartitionStrict(FGraphData& Graph)
 {

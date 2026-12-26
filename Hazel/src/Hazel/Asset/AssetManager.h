@@ -101,7 +101,13 @@ namespace GameEngine {
 				(sourcePath.stem().string() + "_" + UUID(stableUID).ToString() + APP_SERIALIZE_MODEL_EXT);
 		}
 
+		static std::filesystem::path ResolveModelSerializedPath(const std::filesystem::path& path) {
+			return path.extension().string() == APP_SERIALIZE_MODEL_EXT ? path : GetModelSerializedPath(path);
+		}
+
 		static bool BuildNaniteForSerializedModel(const std::filesystem::path& serializedPath);
+		static bool ApplyNaniteLODForSerializedModel(const std::filesystem::path& serializedPath, uint32_t LODLevel);
+		static bool SetNanitePreviewForSerializedModel(const std::filesystem::path& serializedPath, bool bEnabled, uint32_t LODLevel);
 
 		static bool IsModelSource(const std::filesystem::path& path) {
 			const std::string extension = path.extension().string();

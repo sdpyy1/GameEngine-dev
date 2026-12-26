@@ -29,6 +29,8 @@ public:
 
 	// ClusterLOD生成
 	void ReduceMesh(uint32_t MeshIndex);
+	bool BuildMeshForLOD(uint32_t MeshIndex, uint32_t LODLevel, Mesh& OutMesh,
+		std::vector<FClusterRef>* TriangleClusters = nullptr) const;
 
 
 	std::vector<FCluster> Clusters;
@@ -36,6 +38,7 @@ public:
 
 	// 一个DAG是支持多个Mesh输入的，用MeshInput表示每个Mesh占了哪些Cluster
 	std::vector<std::vector<FClusterRef>> MeshInput;
+	std::vector<std::vector<std::vector<FClusterRef>>> LODLevels;
 	float SurfaceArea = 0.0f;
 
 private:

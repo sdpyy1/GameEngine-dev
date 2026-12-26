@@ -30,20 +30,24 @@ namespace GameEngine
 
 			//////////////////////////////////////////////// 收集MeshBatch ////////////////////////////////////////////
 			MeshBatch drawBatch;
+			if (meshComponent.meshInfoID == 0)
+				meshComponent.meshInfoID = RENDER_RESOURCEMANAGER->AllocateMeshInstanceInfoID();
+			const auto& submesh = meshComponent.model->GetSubmeshData(meshComponent.SubmeshIndex);
+			const auto& modelComponent = meshEntity.GetParent().GetComponent<ModelComponent>();
 			drawBatch.instanceID = meshComponent.meshInfoID;
 			drawBatch.material = meshComponent.GetMaterial();
-			drawBatch.indexCount = meshComponent.model->GetSubmeshes()[meshComponent.SubmeshIndex].indexBuffer->IndexNum();
+			drawBatch.indexCount = submesh.indexBuffer->IndexNum();
 			batch.push_back(drawBatch);
 
 			//////////////////////////////////////////////// 更新实例信息 ////////////////////////////////////////////
 			meshComponent.meshInfo.modelMatrix = transform;
 			meshComponent.meshInfo.prevModelMatrix = meshComponent.prevModel;
-			if (meshComponent.meshInfoID == 0) {
-				meshComponent.meshInfoID = RENDER_RESOURCEMANAGER->AllocateMeshInstanceInfoID(); // 实例信息还没传递到GPU
-			}
 			meshComponent.meshInfo.animationID = 0; // TODO: 动画
-			meshComponent.meshInfo.indexID = meshComponent.model->GetSubmeshes()[meshComponent.SubmeshIndex].indexBuffer->indexID;
-			meshComponent.meshInfo.vertexID = meshComponent.model->GetSubmeshes()[meshComponent.SubmeshIndex].vertexBuffer->vertexID;
+			meshComponent.meshInfo.indexID = submesh.indexBuffer->indexID;
+			meshComponent.meshInfo.vertexID = submesh.vertexBuffer->vertexID;
+			meshComponent.meshInfo.clusterIdOffset = modelComponent.useNanite && modelComponent.showNaniteClusters
+				? submesh.indexBuffer->ClusterIdOffset() : 0;
+			meshComponent.meshInfo.submeshIndex = meshComponent.SubmeshIndex;
 			meshComponent.meshInfo.materialID = meshComponent.material? meshComponent.material->GetMaterialID():0;
 
 			RENDER_RESOURCEMANAGER->SetMeshInstanceInfo(meshComponent.meshInfo, meshComponent.meshInfoID);  //TODO:目前是一个Mesh一个Mesh上传数据到GPU，需要合并上传，但是涉及到如何合并的问题

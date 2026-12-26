@@ -23,6 +23,8 @@ project "Hazel"
 		"vendor/ImGuizmo/ImGuizmo.h",
 		"vendor/ImGuizmo/ImGuizmo.cpp",
 		"vendor/spirv_reflect/spirv_reflect.c",
+		"vendor/meshoptimizer/src/**.h",
+		"vendor/meshoptimizer/src/**.cpp",
 		"%{IncludeDir.mikktspace}/mikktspace.c",
 		"%{IncludeDir.VulkanSDK}/Include/Volk/volk.c",  -- 添加编译后会让原来架构找不到Vulkan接口找不到
 		-- "%{IncludeDir.imgui_node_editor}/**.cpp"
@@ -60,6 +62,7 @@ project "Hazel"
 		"%{IncludeDir.acl}",
 		"%{IncludeDir.rtm}",
 		"%{IncludeDir.spirv_reflect}",
+		"vendor/meshoptimizer/src",
 		"%{IncludeDir.cereal}",
 		"%{IncludeDir.imgui_node_editor}",
 		"%{IncludeDir.mikktspace}",
@@ -95,6 +98,8 @@ project "Hazel"
 	flags { "NoPCH" }
 	filter "files:vendor/spirv_reflect/spirv_reflect.c"
     flags { "NoPCH" }
+	filter "files:vendor/meshoptimizer/src/**.cpp"
+	flags { "NoPCH" }
 	filter "files:**/volk.c"
     flags { "NoPCH" } 
 	filter "files:**/mikktspace.c"

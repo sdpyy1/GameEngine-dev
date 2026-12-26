@@ -37,6 +37,11 @@ layout(set = 1, binding = 8) buffer lightIDs{
 }u_lightIDs;
 void main()
 {
+    vec4 albedoSample = texelFetch(u_GBufferAlbedo, ivec2(gl_FragCoord.xy), 0);
+    if (albedoSample.a < 0.0) {
+        o_Color = vec4(albedoSample.rgb, 1.0);
+        return;
+    }
     vec3 WorldPosition = GetGBufferPosition(TexCoord);
 	if (WorldPosition == vec3(0.0)) {
 		o_Color = vec4(0.0, 0.0, 0.0, 1.0);
@@ -44,7 +49,7 @@ void main()
 	}
 
 	Camera CAMERAINFO = GetCamera();
-	vec3 albedo = GetGBufferAlbedo(TexCoord);
+	vec3 albedo = albedoSample.rgb;
 	float roughness =  GetGBufferRoughness(TexCoord);
 	float metallic = GetGBufferMetalness(TexCoord);
 	vec3 N = GetGBufferNormal(TexCoord);

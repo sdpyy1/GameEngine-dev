@@ -5,10 +5,12 @@
 namespace GameEngine {
 namespace Nanite {
 
+class FClusterDAG;
+
 class NaniteBuilder
 {
 public:
-	static bool BuildNanite(const Mesh& InputMesh);
+	static bool BuildNanite(const Mesh& InputMesh, FClusterDAG* OutDAG = nullptr);
 };
 
 } // namespace Nanite

@@ -10,6 +10,8 @@
 namespace GameEngine {
 namespace Nanite {
 
+class FDisjointSet;
+
 class FGraphPartitioner
 {
 public:
@@ -64,50 +66,10 @@ public:
 
 	bool PartitionStrict(FGraphData& Graph);
 
-	void SortTrianglesByMorton(const std::vector<glm::vec3>& Positions,
-		const std::vector<uint32_t>& TriangleIndices)
-	{
-		if (Indexes.empty())
-			return;
-
-		glm::vec3 BoundsMin = Positions.front();
-		glm::vec3 BoundsMax = BoundsMin;
-		for (const glm::vec3& Position : Positions)
-		{
-			BoundsMin = glm::min(BoundsMin, Position);
-			BoundsMax = glm::max(BoundsMax, Position);
-		}
-
-		const glm::vec3 Extent = BoundsMax - BoundsMin;
-		const float LongestExtent = std::max({Extent.x, Extent.y, Extent.z});
-		const float NormalizationExtent = LongestExtent > 0.0f ? LongestExtent : 1.0f;
-
-		std::vector<uint32_t> SortKeys(Indexes.size());
-		for (uint32_t TriangleIndex = 0; TriangleIndex < Indexes.size(); ++TriangleIndex)
-		{
-			const uint32_t FirstCorner = TriangleIndex * 3;
-			const glm::vec3 Center = (Positions[TriangleIndices[FirstCorner]] +
-				Positions[TriangleIndices[FirstCorner + 1]] +
-				Positions[TriangleIndices[FirstCorner + 2]]) * (1.0f / 3.0f);
-			const glm::vec3 CenterLocal = glm::clamp(
-				(Center - BoundsMin) / NormalizationExtent, 0.0f, 1.0f);
-
-			const uint32_t X = static_cast<uint32_t>(CenterLocal.x * 1023.0f);
-			const uint32_t Y = static_cast<uint32_t>(CenterLocal.y * 1023.0f);
-			const uint32_t Z = static_cast<uint32_t>(CenterLocal.z * 1023.0f);
-			SortKeys[TriangleIndex] = MortonCode3(X) | (MortonCode3(Y) << 1) | (MortonCode3(Z) << 2);
-		}
-
-		std::sort(Indexes.begin(), Indexes.end(), [&SortKeys](uint32_t A, uint32_t B)
-		{
-			if (SortKeys[A] == SortKeys[B])
-				return A < B;
-			return SortKeys[A] < SortKeys[B];
-		});
-
-		for (uint32_t NodeIndex = 0; NodeIndex < Indexes.size(); ++NodeIndex)
-			SortedTo[Indexes[NodeIndex]] = NodeIndex;
-	}
+	// Centers and squared element sizes are indexed by original triangle or cluster ID.
+	void BuildLocalityLinks(FDisjointSet& Components, const std::vector<glm::vec3>& Centers,
+		const std::vector<float>& SizeSquared);
+	void AddLocalityLinks(FGraphData& Graph, uint32_t ElementIndex) const;
 
 	// Each partition occupies the half-open interval [Begin, End) in Indexes.
 	std::vector<FRange> Ranges;
@@ -117,11 +79,13 @@ public:
 	std::vector<uint32_t> SortedTo;
 
 private:
+	void SortByMorton(const std::vector<glm::vec3>& Centers);
 	bool PartitionGraph(FGraphData& Graph, std::vector<uint32_t>& PartitionedIndexes,
 		std::vector<FRange>& PartitionRanges) const;
 
 	int32_t MinPartitionSize;
 	int32_t MaxPartitionSize;
+	std::vector<std::vector<uint32_t>> LocalityLinks;
 
 	// Spread the 10 coordinate bits to positions 0, 3, 6, ..., 27.
 	static uint32_t MortonCode3(uint32_t Coordinate)

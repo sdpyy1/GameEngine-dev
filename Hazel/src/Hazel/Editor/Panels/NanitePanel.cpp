@@ -60,12 +60,12 @@ namespace GameEngine {
 				ImGui::TextWrapped("%s", DisplayPath(model.serializedPath).c_str());
 
 				ImGui::TableSetColumnIndex(2);
-				if (ImGui::Button("Partition"))
+				if (ImGui::Button("Build Nanite"))
 				{
 					const bool success = AssetManager::BuildNaniteForSerializedModel(model.serializedPath);
 					const std::string sourcePath = DisplayPath(model.sourcePath);
-					m_Status = success ? "Nanite partition complete: " + sourcePath
-					                   : "Nanite partition failed: " + sourcePath;
+					m_Status = success ? "Nanite build complete: " + sourcePath
+					                   : "Nanite build failed: " + sourcePath;
 				}
 				ImGui::PopID();
 			}

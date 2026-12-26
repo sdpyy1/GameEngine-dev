@@ -100,6 +100,36 @@ namespace GameEngine {
 			{
 				ImGui::Checkbox("Visible", &component.Visible);
 				ImGui::Checkbox("Cast Shadow", &component.castShadow);
+				bool UseNanite = component.useNanite;
+				if (ImGui::Checkbox("Use Nanite", &UseNanite))
+				{
+					const std::filesystem::path SerializedPath = AssetManager::ResolveModelSerializedPath(component.path);
+					if (std::filesystem::exists(SerializedPath) &&
+						AssetManager::SetNanitePreviewForSerializedModel(SerializedPath, UseNanite, component.naniteLOD))
+						component.useNanite = UseNanite;
+				}
+				if (component.useNanite)
+				{
+					int SelectedLOD = static_cast<int>(component.naniteLOD);
+					if (ImGui::InputInt("Nanite LOD", &SelectedLOD))
+					{
+						const uint32_t Level = static_cast<uint32_t>(std::max(0, SelectedLOD));
+						if (AssetManager::ApplyNaniteLODForSerializedModel(AssetManager::ResolveModelSerializedPath(component.path), Level))
+							component.naniteLOD = Level;
+					}
+					bool ShowClusters = component.showNaniteClusters;
+					if (ImGui::Checkbox("Show Nanite Clusters", &ShowClusters) && component.model)
+					{
+						// A restored scene may still be drawing the original model.
+						const auto& Submeshes = component.model->GetSubmeshes();
+						const bool HasPreview = std::all_of(Submeshes.begin(), Submeshes.end(), [](const SubmeshData& Submesh) {
+							return !Submesh.mesh || (Submesh.indexBuffer && Submesh.indexBuffer->ClusterIdOffset() != 0);
+						});
+						if (!ShowClusters || HasPreview || AssetManager::ApplyNaniteLODForSerializedModel(
+							AssetManager::ResolveModelSerializedPath(component.path), component.naniteLOD))
+							component.showNaniteClusters = ShowClusters;
+					}
+				}
 			});
 
 		DrawComponent<DirectionalLightComponent>("DirectionalLight", entity, [](auto& component)

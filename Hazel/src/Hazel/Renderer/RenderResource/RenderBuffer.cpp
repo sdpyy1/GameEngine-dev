@@ -127,10 +127,12 @@ namespace GameEngine {
         if (vertexID != 0)       RENDER_RESOURCEMANAGER->ReleaseMeshInfoID(vertexID);*/
     }
 
-    void IndexBuffer::SetIndex(const std::vector<uint32_t>& index)
+    void IndexBuffer::SetIndex(const std::vector<uint32_t>& index, const std::vector<uint32_t>& triangleClusters)
     {
         indexNum = index.size();
-        uint32_t size = index.size() * sizeof(uint32_t);
+        // Draws and BLAS builds consume the index prefix. The debug shader reads one ID per triangle after it.
+        clusterIdOffset = triangleClusters.empty() ? 0 : indexNum;
+        const size_t size = (index.size() + triangleClusters.size()) * sizeof(uint32_t);
 
         if (size == 0) return;
         if (!buffer || buffer->GetInfo().size < size)  // 创建buffer
@@ -153,7 +155,10 @@ namespace GameEngine {
             indexID = RENDER_RESOURCEMANAGER->AllocateBindlessID(bindlessResourceInfo, BINDLESS_SLOT_INDEX);
         }
 
-        memcpy(buffer->Map(), index.data(), size);
+        auto* mapped = static_cast<uint32_t*>(buffer->Map());
+        memcpy(mapped, index.data(), index.size() * sizeof(uint32_t));
+        if (!triangleClusters.empty())
+            memcpy(mapped + clusterIdOffset, triangleClusters.data(), triangleClusters.size() * sizeof(uint32_t));
     }
 
     IndexBuffer::~IndexBuffer()

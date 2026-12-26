@@ -179,14 +179,17 @@ namespace GameEngine {
 	} MeshInfo;
 
 	// Mesh的实例信息
-	typedef struct MeshInstanceInfo {
+	struct alignas(16) MeshInstanceInfo {
 		glm::mat4 modelMatrix;
 		glm::mat4 prevModelMatrix;
 		uint32_t animationID;           //TODO:动画索引
 		uint32_t materialID;
 		uint32_t vertexID;
 		uint32_t indexID;
-	}MeshInstanceInfo;
+		uint32_t clusterIdOffset = 0;
+		uint32_t submeshIndex = 0;
+	};
+	static_assert(sizeof(MeshInstanceInfo) == 160, "Match the GLSL std430 array stride");
 
 
 	struct CameraData {

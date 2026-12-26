@@ -119,7 +119,8 @@ namespace GameEngine
 		IndexBuffer() {};
 		~IndexBuffer();
 
-		void SetIndex(const std::vector<uint32_t>& index);
+		void SetIndex(const std::vector<uint32_t>& index, const std::vector<uint32_t>& triangleClusters = {});
+		uint32_t ClusterIdOffset() const { return clusterIdOffset; }
 
 		RHIBufferRef buffer;
 
@@ -130,6 +131,7 @@ namespace GameEngine
 
 	private:
 		uint32_t indexNum = 0;
+		uint32_t clusterIdOffset = 0;
 	};
 	using VertexBufferRef = std::shared_ptr<VertexBuffer>;
 	using IndexBufferRef = std::shared_ptr<IndexBuffer>;

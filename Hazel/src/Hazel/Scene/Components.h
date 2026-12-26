@@ -49,6 +49,9 @@ namespace GameEngine {
 		bool Visible = true;
 		std::string path = "";
 		bool castShadow = true;
+		bool useNanite = false;
+		uint32_t naniteLOD = 0;
+		bool showNaniteClusters = false; // Editor visualization, per instance.
 
 		ModelRef model;
 
@@ -63,6 +66,8 @@ namespace GameEngine {
 			model = AssetManager::GetAsset<Model>(ModelID);		
 			SerailizeEntry(Visible)
 			SerailizeEntry(castShadow)
+			SerailizeEntry(useNanite)
+			SerailizeEntry(naniteLOD)
 		EndSerailize
 	};
 

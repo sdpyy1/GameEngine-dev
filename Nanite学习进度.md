@@ -16,6 +16,7 @@
 | 当前层分组 | `ReduceMesh()` 读取 `MeshInput[MeshIndex]`，按每组最多 32 个 Cluster 创建 `FClusterGroup`，并把子簇编号写入 `Children`。 |
 | Cluster 级邻接分组 | 当当前层超过 32 个 Cluster 时，读取每个 Cluster 的跨簇边，按边端点匹配 Cluster 邻接关系，构建 Cluster CSR 图并用 `FGraphPartitioner` 划分 Group。 |
 | 父簇生成 | `ReduceGroup()` 合并 Group 子簇，用简化器减少三角形，再重新分簇生成父 Cluster。父簇写入 `Clusters`，并通过 `GeneratingGroupIndex` 关联生成它的 Group。`MeshInput[MeshIndex]` 更新为下一层父簇。 |
+| 固定 LOD 预览 | Nanite 面板的 `Fixed LOD` 和 `Apply LOD` 会把指定层的 Cluster 合并成普通 Mesh，替换已加载模型的 Submesh 缓冲，便于直接观察该层几何。 |
 
 `NaniteBuilder::BuildNanite()` 创建局部 `FClusterDAG` 并调用 `AddMesh()`。`FCluster` 的三角形上限为 `128`。[NaniteBuilder.cpp](D:/AAA_GameEngine_Dev/Hazel/src/Hazel/Asset/Nanite/NaniteBuilder.cpp:8) · [Cluster.h](D:/AAA_GameEngine_Dev/Hazel/src/Hazel/Asset/Nanite/Cluster.h:16) · [ClusterDAG.h](D:/AAA_GameEngine_Dev/Hazel/src/Hazel/Asset/Nanite/ClusterDAG.h:13)
 

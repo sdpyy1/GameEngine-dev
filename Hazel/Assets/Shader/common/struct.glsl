@@ -143,6 +143,8 @@ struct MeshInstanceInfo
     uint materialInfoID;
     uint vertexID;
     uint indexID;  
+    uint clusterIdOffset;
+    uint submeshIndex;
 };
 struct MaterialInfo 
 {
