@@ -9,8 +9,6 @@ class NaniteBuilder
 {
 public:
 	static bool BuildNanite(const Mesh& InputMesh);
-
-	static bool ClusterTriangles(const Mesh& InputMesh);
 };
 
 } // namespace Nanite
