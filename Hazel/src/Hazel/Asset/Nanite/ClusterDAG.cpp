@@ -10,6 +10,7 @@
 #include <iterator>
 #include <memory>
 #include <set>
+#include <unordered_map>
 #include <utility>
 
 namespace GameEngine {
@@ -281,6 +282,52 @@ Mesh MergeClusters(const FClusterDAG& DAG, const FClusterGroup& Group)
 	return Merged;
 }
 
+struct FClusterEdgeKey
+{
+	std::array<uint32_t, 6> Bits{};
+
+	bool operator==(const FClusterEdgeKey& Other) const
+	{
+		return Bits == Other.Bits;
+	}
+};
+
+struct FClusterEdgeKeyHash
+{
+	size_t operator()(const FClusterEdgeKey& Key) const
+	{
+		size_t Hash = 0;
+		for (uint32_t Value : Key.Bits)
+			Hash = Hash * 16777619u ^ Value;
+		return Hash;
+	}
+};
+
+FClusterEdgeKey MakeClusterEdgeKey(const glm::vec3& A, const glm::vec3& B)
+{
+	std::array<uint32_t, 3> ABits;
+	std::array<uint32_t, 3> BBits;
+	std::memcpy(ABits.data(), &A, sizeof(ABits));
+	std::memcpy(BBits.data(), &B, sizeof(BBits));
+	for (uint32_t& Bits : ABits)
+	{
+		if ((Bits & 0x7fffffffu) == 0)
+			Bits = 0;
+	}
+	for (uint32_t& Bits : BBits)
+	{
+		if ((Bits & 0x7fffffffu) == 0)
+			Bits = 0;
+	}
+	if (ABits > BBits)
+		std::swap(ABits, BBits);
+
+	FClusterEdgeKey Key;
+	std::copy(ABits.begin(), ABits.end(), Key.Bits.begin());
+	std::copy(BBits.begin(), BBits.end(), Key.Bits.begin() + 3);
+	return Key;
+}
+
 } // namespace
 
 
@@ -395,11 +442,83 @@ void FClusterDAG::ReduceMesh(uint32_t MeshIndex)
 void FClusterDAG::GroupTriangleClusters(const std::vector<FClusterRef>& LevelClusters)
 {
 	constexpr size_t MaxGroupSize = 32;
-	for (size_t Begin = 0; Begin < LevelClusters.size(); Begin += MaxGroupSize)
+	if (LevelClusters.size() <= MaxGroupSize)
 	{
-		const size_t End = std::min(Begin + MaxGroupSize, LevelClusters.size());
 		FClusterGroup& Group = Groups.emplace_back();
-		Group.Children.assign(LevelClusters.begin() + Begin, LevelClusters.begin() + End);
+		Group.Children = LevelClusters;
+		return;
+	}
+
+	FGraphPartitioner Partitioner(static_cast<uint32_t>(LevelClusters.size()), 8, MaxGroupSize);
+	auto Graph = std::unique_ptr<FGraphPartitioner::FGraphData>(
+		Partitioner.NewGraph(static_cast<uint32_t>(LevelClusters.size() * 4)));
+
+	std::unordered_map<FClusterEdgeKey, std::vector<uint32_t>, FClusterEdgeKeyHash> EdgeOwners;
+	for (uint32_t LocalCluster = 0; LocalCluster < LevelClusters.size(); ++LocalCluster)
+	{
+		const FCluster& Cluster = Clusters[LevelClusters[LocalCluster]];
+		for (uint32_t EdgeIndex = 0; EdgeIndex < Cluster.Indexes.size(); ++EdgeIndex)
+		{
+			if (EdgeIndex >= Cluster.ExternalEdges.size() || Cluster.ExternalEdges[EdgeIndex] == 0)
+				continue;
+
+			const uint32_t NextEdgeIndex = Cycle3(EdgeIndex);
+			const glm::vec3& A = Cluster.Positions[Cluster.Indexes[EdgeIndex]];
+			const glm::vec3& B = Cluster.Positions[Cluster.Indexes[NextEdgeIndex]];
+			EdgeOwners[MakeClusterEdgeKey(A, B)].push_back(LocalCluster);
+		}
+	}
+
+	std::unordered_map<uint64_t, int32_t> PairCosts;
+	for (const auto& Pair : EdgeOwners)
+	{
+		std::vector<uint32_t> Owners = Pair.second;
+		std::sort(Owners.begin(), Owners.end());
+		Owners.erase(std::unique(Owners.begin(), Owners.end()), Owners.end());
+		for (size_t First = 0; First < Owners.size(); ++First)
+		{
+			for (size_t Second = First + 1; Second < Owners.size(); ++Second)
+			{
+				const uint32_t A = Owners[First];
+				const uint32_t B = Owners[Second];
+				const uint64_t EdgeKey = (uint64_t(A) << 32u) | B;
+				PairCosts[EdgeKey] += 260;
+			}
+		}
+	}
+
+	std::vector<std::vector<std::pair<uint32_t, int32_t>>> ClusterAdjacency(LevelClusters.size());
+	for (const auto& [EdgeKey, Cost] : PairCosts)
+	{
+		const uint32_t A = static_cast<uint32_t>(EdgeKey >> 32u);
+		const uint32_t B = static_cast<uint32_t>(EdgeKey);
+		ClusterAdjacency[A].emplace_back(B, Cost);
+		ClusterAdjacency[B].emplace_back(A, Cost);
+	}
+
+	for (uint32_t ClusterIndex = 0; ClusterIndex < ClusterAdjacency.size(); ++ClusterIndex)
+	{
+		Graph->AdjacencyOffset[ClusterIndex] = static_cast<int32_t>(Graph->Adjacency.size());
+		for (const auto& [Neighbor, Cost] : ClusterAdjacency[ClusterIndex])
+			Partitioner.AddAdjacency(*Graph, Neighbor, Cost);
+	}
+	Graph->AdjacencyOffset[LevelClusters.size()] = static_cast<int32_t>(Graph->Adjacency.size());
+	if (!Partitioner.PartitionStrict(*Graph))
+	{
+		for (size_t Begin = 0; Begin < LevelClusters.size(); Begin += MaxGroupSize)
+		{
+			const size_t End = std::min(Begin + MaxGroupSize, LevelClusters.size());
+			FClusterGroup& Group = Groups.emplace_back();
+			Group.Children.assign(LevelClusters.begin() + Begin, LevelClusters.begin() + End);
+		}
+		return;
+	}
+
+	for (const FGraphPartitioner::FRange& Range : Partitioner.Ranges)
+	{
+		FClusterGroup& Group = Groups.emplace_back();
+		for (int32_t Index = Range.Begin; Index < Range.End; ++Index)
+			Group.Children.push_back(LevelClusters[Partitioner.Indexes[Index]]);
 	}
 }
 
@@ -409,11 +528,21 @@ void FClusterDAG::ReduceGroup(FClusterGroup& Group, uint32_t GroupIndex,
 	if (Group.Children.empty())
 		return;
 
+	bool HasBounds = false;
 	for (FClusterRef ChildRef : Group.Children)
 	{
 		const FCluster& Child = Clusters[ChildRef];
-		Group.Bounds.Merge(Child.Bounds);
-		Group.LODBounds.Merge(Child.Bounds);
+		if (!HasBounds)
+		{
+			Group.Bounds = Child.Bounds;
+			Group.LODBounds = Child.LODBounds;
+			HasBounds = true;
+		}
+		else
+		{
+			Group.Bounds.Merge(Child.Bounds);
+			Group.LODBounds.Merge(Child.LODBounds);
+		}
 		Group.ParentLODError = std::max(Group.ParentLODError, Child.LODError);
 	}
 

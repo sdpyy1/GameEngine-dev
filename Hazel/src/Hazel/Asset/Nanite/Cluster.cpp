@@ -83,6 +83,7 @@ FCluster::FCluster(const Mesh& InputMesh, uint32_t Begin, uint32_t End,
 		Bounds = AxisAlignedBox(Positions.front(), glm::vec3(0.0f));
 		for (const glm::vec3& Position : Positions)
 			Bounds.Merge(Position);
+		LODBounds = Bounds;
 	}
 	EdgeLength = std::sqrt(MaxEdgeLengthSquared);
 }
