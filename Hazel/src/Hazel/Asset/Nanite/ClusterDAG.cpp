@@ -277,6 +277,21 @@ Mesh MergeClusters(const FClusterDAG& DAG, const FClusterGroup& Group)
 	return Merged;
 }
 
+uint32_t EstimateClusterGPUBytes(const FCluster& Cluster)
+{
+	uint64_t Bytes = 0;
+	Bytes += Cluster.Positions.size() * sizeof(glm::vec3);
+	Bytes += Cluster.Normals.size() * sizeof(glm::vec3);
+	Bytes += Cluster.Tangents.size() * sizeof(glm::vec4);
+	Bytes += Cluster.TexCoords.size() * sizeof(glm::vec2);
+	Bytes += Cluster.Colors.size() * sizeof(glm::vec3);
+	Bytes += Cluster.BoneIndices.size() * sizeof(glm::ivec4);
+	Bytes += Cluster.BoneWeights.size() * sizeof(glm::vec4);
+	Bytes += Cluster.Indexes.size() * sizeof(uint32_t);
+	Bytes += Cluster.ExternalEdges.size() * sizeof(uint8_t);
+	return static_cast<uint32_t>(std::min<uint64_t>(Bytes, std::numeric_limits<uint32_t>::max()));
+}
+
 } // namespace
 
 
@@ -361,6 +376,201 @@ void FClusterDAG::ReduceMesh(uint32_t MeshIndex)
 		Preview.insert(Preview.end(), TerminalClusters.begin(), TerminalClusters.end());
 	}
 	MeshInput[MeshIndex] = Levels.back();
+}
+
+void FClusterDAG::SortGroupClusters()
+{
+	const glm::vec3 SortDirection(1.0f);
+
+	for (FClusterGroup& Group : Groups)
+	{
+		std::sort(Group.Children.begin(), Group.Children.end(),
+			[this, SortDirection](FClusterRef A, FClusterRef B)
+			{
+				const FCluster& ClusterA = Clusters.at(A);
+				const FCluster& ClusterB = Clusters.at(B);
+				const float DotA = glm::dot(ClusterA.Bounds.GetCenter(), SortDirection);
+				const float DotB = glm::dot(ClusterB.Bounds.GetCenter(), SortDirection);
+				if (DotA != DotB)
+					return DotA < DotB;
+				return A < B;
+			});
+	}
+}
+
+std::vector<uint32_t> FClusterDAG::CalculateClusterGroupPermutation() const
+{
+	struct FClusterGroupSortEntry
+	{
+		uint32_t MipLevel = 0;
+		uint32_t MortonXYZ = 0;
+		uint32_t OldIndex = 0;
+	};
+
+	std::vector<uint32_t> Permutation(Groups.size());
+	if (Groups.empty())
+		return Permutation;
+
+	glm::vec3 MinCenter(std::numeric_limits<float>::max());
+	glm::vec3 MaxCenter(std::numeric_limits<float>::lowest());
+	for (const FClusterGroup& Group : Groups)
+	{
+		const glm::vec3 Center = Group.LODBounds.GetCenter();
+		MinCenter = glm::min(MinCenter, Center);
+		MaxCenter = glm::max(MaxCenter, Center);
+	}
+
+	const glm::vec3 Extent = MaxCenter - MinCenter;
+	const float MaxExtent = std::max({ Extent.x, Extent.y, Extent.z });
+	const float Scale = MaxExtent > 0.0f ? 1023.0f / MaxExtent : 1.0f;
+
+	auto MortonCode3 = [](uint32_t Coordinate)
+	{
+		uint32_t Result = 0;
+		for (uint32_t Bit = 0; Bit < 10; ++Bit)
+			Result |= ((Coordinate >> Bit) & 1u) << (3u * Bit);
+		return Result;
+	};
+
+	std::vector<FClusterGroupSortEntry> Entries;
+	Entries.reserve(Groups.size());
+	for (uint32_t Index = 0; Index < Groups.size(); ++Index)
+	{
+		const FClusterGroup& Group = Groups[Index];
+		const glm::vec3 ScaledCenter = (Group.LODBounds.GetCenter() - MinCenter) * Scale + 0.5f;
+		auto Quantize = [](float Value)
+		{
+			return static_cast<uint32_t>(std::clamp(static_cast<int32_t>(Value), 0, 1023));
+		};
+
+		const uint32_t X = Quantize(ScaledCenter.x);
+		const uint32_t Y = Quantize(ScaledCenter.y);
+		const uint32_t Z = Quantize(ScaledCenter.z);
+		uint32_t MortonXYZ = (MortonCode3(Z) << 2u) |
+			(MortonCode3(Y) << 1u) | MortonCode3(X);
+		if ((Group.MipLevel & 1u) != 0)
+			MortonXYZ ^= 0xFFFFFFFFu;
+
+		Entries.push_back({ Group.MipLevel, MortonXYZ, Index });
+	}
+
+	std::sort(Entries.begin(), Entries.end(), [](const FClusterGroupSortEntry& A,
+		const FClusterGroupSortEntry& B)
+	{
+		if (A.MipLevel != B.MipLevel)
+			return A.MipLevel > B.MipLevel;
+		if (A.MortonXYZ != B.MortonXYZ)
+			return A.MortonXYZ < B.MortonXYZ;
+		return A.OldIndex < B.OldIndex;
+	});
+
+	for (uint32_t Index = 0; Index < Entries.size(); ++Index)
+		Permutation[Index] = Entries[Index].OldIndex;
+	return Permutation;
+}
+
+bool FClusterDAG::AssignClustersToPages(uint32_t MaxRootPages)
+{
+	if (MaxRootPages == 0)
+		return false;
+
+	SortGroupClusters();
+	const std::vector<uint32_t> GroupPermutation = CalculateClusterGroupPermutation();
+	Pages.clear();
+	GroupParts.clear();
+	PageRangeLookup.clear();
+	Pages.emplace_back();
+
+	for (FCluster& Cluster : Clusters)
+		Cluster.PageIndex = ~0u;
+	for (FClusterGroup& Group : Groups)
+		Group.PageRangeKey = {};
+
+	auto TryAddClusterToPage = [](FPage& Page, const FCluster& Cluster, bool bRootPage)
+	{
+		const uint64_t NewBytes = static_cast<uint64_t>(Page.EstimatedGPUBytes) +
+			EstimateClusterGPUBytes(Cluster);
+		const uint32_t NewClusterCount = Page.NumClusters + 1;
+		const uint32_t PageCapacity = bRootPage ? FPage::RootPageSizeBytes : FPage::StreamingPageSizeBytes;
+		if (NewBytes > PageCapacity || NewClusterCount > FPage::MaxClusters)
+			return false;
+
+		Page.EstimatedGPUBytes = static_cast<uint32_t>(NewBytes);
+		Page.NumClusters = NewClusterCount;
+		return true;
+	};
+
+	for (uint32_t GroupID : GroupPermutation)
+	{
+		FClusterGroup& Group = Groups.at(GroupID);
+		if (Group.Children.empty())
+			continue;
+
+		uint32_t GroupStartPage = ~0u;
+		for (FClusterRef ClusterRef : Group.Children)
+		{
+			if (ClusterRef >= Clusters.size())
+				return false;
+
+			FCluster& Cluster = Clusters[ClusterRef];
+			FPage* Page = &Pages.back();
+			const bool bRootPage = Pages.size() - 1u < MaxRootPages;
+			if (!TryAddClusterToPage(*Page, Cluster, bRootPage))
+			{
+				if (Page->NumClusters == 0)
+				{
+					LOG_ERROR("[Nanite] Cluster {} is too large for a Page.", ClusterRef);
+					return false;
+				}
+
+				Pages.emplace_back();
+				Page = &Pages.back();
+				const bool bNewRootPage = Pages.size() - 1u < MaxRootPages;
+				if (!TryAddClusterToPage(*Page, Cluster, bNewRootPage))
+					return false;
+			}
+
+			const uint32_t PageIndex = static_cast<uint32_t>(Pages.size() - 1u);
+			if (Page->PartsNum == 0 ||
+				GroupParts[Page->PartsStartIndex + Page->PartsNum - 1].GroupIndex != GroupID)
+			{
+				if (Page->PartsNum == 0)
+					Page->PartsStartIndex = static_cast<uint32_t>(GroupParts.size());
+
+				++Page->PartsNum;
+				GroupParts.push_back({});
+				GroupParts.back().GroupIndex = GroupID;
+				GroupParts.back().PageIndex = PageIndex;
+			}
+
+			FClusterGroupPart& Part = GroupParts.back();
+			if (Part.Clusters.empty())
+			{
+				Part.PageClusterOffset = Page->NumClusters - 1;
+				Part.Bounds = Cluster.Bounds;
+				Part.MinLODError = Cluster.LODError;
+			}
+			else
+			{
+				Part.Bounds.Merge(Cluster.Bounds);
+				Part.MinLODError = std::min(Part.MinLODError, Cluster.LODError);
+			}
+			Part.Clusters.push_back(ClusterRef);
+			Cluster.PageIndex = PageIndex;
+			if (GroupStartPage == ~0u)
+				GroupStartPage = PageIndex;
+		}
+
+		const uint32_t NumPages = static_cast<uint32_t>(Pages.size()) - GroupStartPage;
+		Group.PageRangeKey.StartIndex = GroupStartPage;
+		Group.PageRangeKey.NumPages = NumPages;
+		Group.PageRangeKey.HasStreamingPages =
+			GroupStartPage + NumPages > MaxRootPages;
+	}
+
+	LOG_INFO("[Nanite] Assigned {} Groups to {} Pages and {} Parts.",
+		Groups.size(), Pages.size(), GroupParts.size());
+	return true;
 }
 
 bool FClusterDAG::BuildMeshForLOD(uint32_t MeshIndex, uint32_t LODLevel, Mesh& OutMesh,

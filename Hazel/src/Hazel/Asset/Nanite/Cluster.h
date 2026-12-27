@@ -42,6 +42,7 @@ public:
 	uint32_t MipLevel = 0;
 	uint32_t GroupIndex = ~0u;
 	uint32_t GeneratingGroupIndex = ~0u;
+	uint32_t PageIndex = ~0u;
 };
 
 } // namespace Nanite
