@@ -7,13 +7,10 @@
 namespace GameEngine {
 namespace Nanite {
 
-class FClusterDAG;
-
 class NaniteBuilder
 {
 public:
-	static bool BuildNanite(const Mesh& InputMesh, FClusterDAG* OutDAG = nullptr,
-		const std::filesystem::path& PageFilePath = {});
+	static bool BuildNanite(const Mesh& InputMesh, const std::filesystem::path& PageFilePath);
 };
 
 } // namespace Nanite

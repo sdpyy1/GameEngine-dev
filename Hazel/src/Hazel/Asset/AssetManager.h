@@ -316,6 +316,9 @@ namespace GameEngine {
 				}
 				ModelRef loadedModel = std::make_shared<Model>();
 				DoDeserialize<Model>(loadedModel, filePath);
+				if (!loadedModel)
+					return nullptr;
+				LoadNaniteResources(*loadedModel, filePath);
 				AssetsMapByPath[filePath.string()] = loadedModel;
 				AssetsMapByUUID[loadedModel->GetUUID()] = loadedModel;
 				return loadedModel;
@@ -373,6 +376,8 @@ namespace GameEngine {
 		}
 	
 	private:
+		static void LoadNaniteResources(Model& model, const std::filesystem::path& serializedPath);
+
 		template<typename T>
 		static void DoDeserialize(std::shared_ptr<T>& assetRef, std::filesystem::path& path) {
 			std::ifstream is(path, std::ios::binary);

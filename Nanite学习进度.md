@@ -12,11 +12,11 @@
 | 组装 CSR 图 | 一个节点对应一个三角形。`Adjacency` 保存邻居节点编号，`AdjacencyCost` 保存对应边权重。节点 `i` 的邻居在 `[AdjacencyOffset[i], AdjacencyOffset[i + 1])`。偏移数组有 `Num + 1` 项。共享边权重为 `260`，同一对三角形有多条共享边时累加权重。 |
 | 递归图分区 | `PartitionStrict()` 单线程调用 `METIS_PartGraphRecursive()` 二分带权图，每组最多 `128` 个三角形。`124` 用于估算目标分区大小。较大的子图重建 CSR 后继续二分，无边子图按当前顺序切分。 |
 | 分区结果 | 同组的原始三角形编号在 `Indexes` 中连续存放。`Ranges` 记录每组的 `[Begin, End)`，`SortedTo` 按分区后的顺序重建。三者目前都在 `FClusterDAG::AddMesh()` 的局部 `Partitioner` 中。 |
-| 叶子簇 | `AddMesh()` 按 `Ranges` 构造叶子簇，追加到 `Clusters`。`MeshInput` 记录每次输入生成的全局簇编号。 |
-| 当前层分组 | `ReduceMesh()` 读取 `MeshInput[MeshIndex]`，按每组最多 32 个 Cluster 创建 `FClusterGroup`，并把子簇编号写入 `Children`。 |
+| 叶子簇 | 每个 `FClusterDAG` 处理一个 Mesh。`AddMesh()` 按 `Ranges` 构造叶子簇，直接写入 `Clusters`。 |
+| 当前层分组 | `ReduceMesh()` 从全部叶子簇开始，按每组最多 32 个 Cluster 创建 `FClusterGroup`，并把子簇编号写入 `Children`。 |
 | Cluster 级邻接分组 | 当当前层超过 32 个 Cluster 时，读取每个 Cluster 的跨簇边，按边端点匹配 Cluster 邻接关系，构建 Cluster CSR 图并用 `FGraphPartitioner` 划分 Group。 |
-| 父簇生成 | `ReduceGroup()` 合并 Group 子簇，用简化器减少三角形，再重新分簇生成父 Cluster。父簇写入 `Clusters`，并通过 `GeneratingGroupIndex` 关联生成它的 Group。`MeshInput[MeshIndex]` 更新为下一层父簇。 |
-| 固定 LOD 预览 | Nanite 面板的 `Fixed LOD` 和 `Apply LOD` 会把指定层的 Cluster 合并成普通 Mesh，替换已加载模型的 Submesh 缓冲，便于直接观察该层几何。 |
+| 父簇生成 | `ReduceGroup()` 合并 Group 子簇，用简化器减少三角形，再重新分簇生成父 Cluster。父簇写入 `Clusters`，并通过 `GeneratingGroupIndex` 关联生成它的 Group。 |
+| 固定 LOD 预览 | 在模型组件勾选 `Use Nanite`，通过 `Nanite LOD` 选层。`NaniteRuntime::BuildMeshForLOD()` 读取 `.hNanite` 的层级叶节点，选取目标层和更细层中已停止简化的 Group，复用 Root Page，按需读取其余页。返回的 `FLODPreview` 包含合并后的 Mesh 和逐三角形的 Cluster ID，供 `Show Nanite Clusters` 着色。 |
 
 `NaniteBuilder::BuildNanite()` 创建局部 `FClusterDAG` 并调用 `AddMesh()`。`FCluster` 的三角形上限为 `128`。[NaniteBuilder.cpp](D:/AAA_GameEngine_Dev/Hazel/src/Hazel/Asset/Nanite/NaniteBuilder.cpp:8) · [Cluster.h](D:/AAA_GameEngine_Dev/Hazel/src/Hazel/Asset/Nanite/Cluster.h:16) · [ClusterDAG.h](D:/AAA_GameEngine_Dev/Hazel/src/Hazel/Asset/Nanite/ClusterDAG.h:13)
 

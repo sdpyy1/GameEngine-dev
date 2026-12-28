@@ -1,4 +1,5 @@
 ﻿#pragma once
+#include "Hazel/Renderer/Nanite/NaniteStreamingManager.h"
 #include "Hazel/Renderer/RHI/RHI.h"
 #include "Hazel/Renderer/RHI/RHICommandList.h"
 #include "Hazel/Core/Definations.h"
@@ -25,6 +26,7 @@ namespace GameEngine
 		DynamicRHIRef GetRHI() { return m_DynamicRHI; }
 		std::vector<RHIGPUTimeInfo>& GetGPUTimeInfos() { return m_GPUTimeInfos; }
 		std::shared_ptr<RenderResourceManager> GetRenderResourceManager() { return m_RenderResourceManager; }
+		Nanite::FStreamingManager& GetNaniteStreamingManager() { return m_NaniteStreamingManager; }
 		void SetPanelManager(std::shared_ptr<PanelManager> panelManager);
 		DependencyGraphRef GetRDGDependenctyGraph() { return rdgDependencyGraph; }
 		const std::array<std::shared_ptr<MeshPass>, MESH_PASS_TYPE_MAX_CNT>& GetMeshPasses() { return meshPasses; }
@@ -39,6 +41,7 @@ namespace GameEngine
 		DynamicRHIRef m_DynamicRHI;
 		// 处理器
 		std::shared_ptr<RenderResourceManager> m_RenderResourceManager;
+		Nanite::FStreamingManager m_NaniteStreamingManager;
 		std::shared_ptr<PanelManager> m_PanelManager;
 		RHISurfaceRef m_Surface;
 		RHIQueueRef m_GraphicsQueue;

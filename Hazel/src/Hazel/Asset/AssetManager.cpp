@@ -1,6 +1,5 @@
 ﻿#include "hzpch.h"
 #include "AssetManager.h"
-#include "Hazel/Asset/Nanite/ClusterDAG.h"
 #include "Hazel/Core/Application.h"
 #include "Hazel/Renderer/RenderSystem/RenderManager.h"
 #include "Hazel/Renderer/RenderResource/RenderResourceManager.h"
@@ -9,67 +8,20 @@ namespace GameEngine {
 
 namespace {
 
-std::filesystem::path GetNaniteLODCachePath(const std::filesystem::path& SerializedPath,
-	uint32_t SubmeshIndex, uint32_t LODLevel)
+std::filesystem::path GetNaniteAssetPath(const std::filesystem::path& ModelPath, uint32_t SubmeshIndex)
 {
-	std::error_code Error;
-	const auto Timestamp = std::filesystem::last_write_time(SerializedPath, Error).time_since_epoch().count();
+	auto Path = ModelPath.parent_path() / ModelPath.stem();
+	Path += "_submesh" + std::to_string(SubmeshIndex) + ".hNanite";
+	return Path;
+}
+
+	// Historical note for the removed per-LOD preview cache:
 	// Bump this when the DAG extraction or simplification changes. Old preview meshes
 	// can otherwise hide fixes because they share the same source timestamp.
-	constexpr uint32_t CacheFormatVersion = 12;
-	const std::string CacheName = SerializedPath.stem().string() + "_nanitev" +
-		std::to_string(CacheFormatVersion) + "_" + std::to_string(Timestamp) +
-		"_submesh" + std::to_string(SubmeshIndex) + "_lod" + std::to_string(LODLevel) + ".hNaniteLOD";
-	return SerializedPath.parent_path() / CacheName;
-}
-
-struct NaniteLODPreview
-{
-	std::shared_ptr<Mesh> Geometry;
-	std::vector<uint32_t> TriangleClusters;
-};
-
-NaniteLODPreview LoadNaniteLODCache(const std::filesystem::path& CachePath)
-{
-	if (!std::filesystem::exists(CachePath))
-		return {};
-	std::ifstream Input(CachePath, std::ios::binary);
-	if (!Input.is_open())
-		return {};
-	try {
-		NaniteLODPreview Preview;
-		cereal::BinaryInputArchive Archive(Input);
-		Archive(Preview.Geometry, Preview.TriangleClusters);
-		if (Preview.Geometry && Preview.TriangleClusters.size() == Preview.Geometry->TriangleNum())
-			return Preview;
-		return {};
-	}
-	catch (const std::exception& Exception) {
-		LOG_WARN("Failed to load Nanite LOD cache [{}]: {}", CachePath.string(), Exception.what());
-		return {};
-	}
-}
-
-bool SaveNaniteLODCache(const std::filesystem::path& CachePath, const NaniteLODPreview& Preview)
-{
-	std::filesystem::create_directories(CachePath.parent_path());
-	std::ofstream Output(CachePath, std::ios::binary);
-	if (!Output.is_open())
-		return false;
-	try {
-		cereal::BinaryOutputArchive Archive(Output);
-		Archive(Preview.Geometry, Preview.TriangleClusters);
-		return true;
-	}
-	catch (const std::exception& Exception) {
-		LOG_WARN("Failed to save Nanite LOD cache [{}]: {}", CachePath.string(), Exception.what());
-		return false;
-	}
-}
 
 void RebuildSubmeshGPUResources(SubmeshData& Submesh, const std::vector<uint32_t>& TriangleClusters = {})
 {
-		Submesh.blas.reset();
+	Submesh.blas.reset();
 	Submesh.vertexBuffer = std::make_shared<VertexBuffer>();
 	Submesh.vertexBuffer->SetPosition(Submesh.mesh->position);
 	Submesh.vertexBuffer->SetNormal(Submesh.mesh->normal);
@@ -98,6 +50,27 @@ void RebuildSubmeshGPUResources(SubmeshData& Submesh, const std::vector<uint32_t
 	std::unordered_map<UUID, std::shared_ptr<Asset>> AssetManager::AssetsMapByUUID;
 	std::unordered_map<std::filesystem::path, std::shared_ptr<Asset>> AssetManager::AssetsMapByPath;
 
+	void AssetManager::LoadNaniteResources(Model& model, const std::filesystem::path& serializedPath)
+	{
+		std::error_code Error;
+		const auto ModelTime = std::filesystem::last_write_time(serializedPath, Error);
+		if (Error)
+			return;
+
+		auto& Submeshes = model.GetSubmeshes();
+		for (uint32_t Index = 0; Index < Submeshes.size(); ++Index)
+		{
+			const auto Path = GetNaniteAssetPath(serializedPath, Index);
+			const auto BuildTime = std::filesystem::last_write_time(Path, Error);
+			if (Error || BuildTime < ModelTime)
+				continue;
+
+			auto Runtime = std::make_shared<Nanite::NaniteRuntime>();
+			if (Runtime->Load(Path))
+				Submeshes[Index].naniteRuntime = std::move(Runtime);
+		}
+	}
+
 	bool AssetManager::BuildNaniteForSerializedModel(const std::filesystem::path& serializedPath)
 	{
 		try {
@@ -120,13 +93,13 @@ void RebuildSubmeshGPUResources(SubmeshData& Submesh, const std::vector<uint32_t
 					continue;
 
 				hasTriangles = true;
-				auto DAG = std::make_shared<Nanite::FClusterDAG>();
-				const auto PagePath = serializedPath.parent_path() /
-					(serializedPath.stem().string() + "_submesh" +
-					std::to_string(SubmeshIndex) + ".nanitepages");
-				if (!Nanite::NaniteBuilder::BuildNanite(*Source, DAG.get(), PagePath))
+				const auto PagePath = GetNaniteAssetPath(serializedPath, SubmeshIndex);
+				if (!Nanite::NaniteBuilder::BuildNanite(*Source, PagePath))
 					return false;
-				submesh.nanitePreviewDAG = std::move(DAG);
+				auto Runtime = std::make_shared<Nanite::NaniteRuntime>();
+				if (!Runtime->Load(PagePath))
+					return false;
+				submesh.naniteRuntime = std::move(Runtime);
 			}
 			return hasTriangles;
 		}
@@ -150,52 +123,34 @@ void RebuildSubmeshGPUResources(SubmeshData& Submesh, const std::vector<uint32_t
 				return false;
 
 			auto& Submeshes = model->GetSubmeshes();
-			std::vector<NaniteLODPreview> Previews(Submeshes.size());
+			std::vector<Nanite::FLODPreview> Previews(Submeshes.size());
 			for (uint32_t SubmeshIndex = 0; SubmeshIndex < Submeshes.size(); ++SubmeshIndex)
 			{
 				auto& submesh = Submeshes[SubmeshIndex];
 				if (!submesh.mesh || submesh.mesh->index.empty())
 					continue;
-				if (!submesh.nanitePreviewSourceMesh)
-					submesh.nanitePreviewSourceMesh = submesh.mesh;
-				const uint32_t SourceTriangleCount = submesh.nanitePreviewSourceMesh->TriangleNum();
+				const auto& Runtime = submesh.naniteRuntime;
+				if (!Runtime || Runtime->HierarchyRootIndices.empty())
+				{
+					LOG_WARN("[Nanite] Missing or outdated data for [{}] submesh {}. Run Nanite Debug > Build Nanite.",
+						serializedPath.string(), SubmeshIndex);
+					return false;
+				}
 
+				const auto& Source = submesh.nanitePreviewSourceMesh ? submesh.nanitePreviewSourceMesh : submesh.mesh;
+				const uint32_t SourceTriangleCount = Source->TriangleNum();
 				auto& Preview = Previews[SubmeshIndex];
-				uint32_t Selected = LODLevel;
-				if (submesh.nanitePreviewDAG)
-				{
-					const auto& Levels = submesh.nanitePreviewDAG->LODLevels[0];
-					Selected = std::min(LODLevel, static_cast<uint32_t>(Levels.size() - 1));
-				}
-				Preview = LoadNaniteLODCache(GetNaniteLODCachePath(serializedPath, SubmeshIndex, Selected));
-				if (!Preview.Geometry)
-				{
-					const bool BuildAllLevels = !submesh.nanitePreviewDAG;
-					if (BuildAllLevels)
-					{
-						auto DAG = std::make_shared<Nanite::FClusterDAG>();
-						if (!Nanite::NaniteBuilder::BuildNanite(*submesh.nanitePreviewSourceMesh, DAG.get()))
-							return false;
-						submesh.nanitePreviewDAG = std::move(DAG);
-					}
 					// Submeshes can reach their terminal groups at different levels.
-					const auto& Levels = submesh.nanitePreviewDAG->LODLevels[0];
-					Selected = std::min(LODLevel, static_cast<uint32_t>(Levels.size() - 1));
-					const uint32_t FirstLevel = BuildAllLevels ? 0 : Selected;
-					const size_t EndLevel = BuildAllLevels ? Levels.size() : Selected + 1;
-					for (uint32_t Level = FirstLevel; Level < EndLevel; ++Level)
-					{
-						NaniteLODPreview Generated{ std::make_shared<Mesh>() };
-						if (!submesh.nanitePreviewDAG->BuildMeshForLOD(0, Level, *Generated.Geometry, &Generated.TriangleClusters))
-							return false;
-						SaveNaniteLODCache(GetNaniteLODCachePath(serializedPath, SubmeshIndex, Level), Generated);
-						if (Level == Selected)
-							Preview = std::move(Generated);
-					}
-				}
+				const uint32_t LastLOD = static_cast<uint32_t>(Runtime->HierarchyRootIndices.size() - 1);
+				const uint32_t Selected = std::min(LODLevel, LastLOD);
+				Preview = Runtime->BuildMeshForLOD(Selected);
 				const auto& LODMesh = Preview.Geometry;
 				if (!LODMesh)
+				{
+					LOG_WARN("[Nanite] Cannot preview LOD {} of [{}]. Run Nanite Debug > Build Nanite.",
+						Selected, Runtime->AssetPath.string());
 					return false;
+				}
 
 				uint32_t InvalidIndexCount = 0;
 				uint32_t DegenerateTriangleCount = 0;
@@ -209,44 +164,33 @@ void RebuildSubmeshGPUResources(SubmeshData& Submesh, const std::vector<uint32_t
 						++InvalidIndexCount;
 						continue;
 					}
-					if (A == B || B == C || C == A ||
-						glm::dot(glm::cross(LODMesh->position[B] - LODMesh->position[A],
-							LODMesh->position[C] - LODMesh->position[A]),
-							glm::cross(LODMesh->position[B] - LODMesh->position[A],
-							LODMesh->position[C] - LODMesh->position[A])) < 1.0e-12f)
+					const auto Cross = glm::cross(LODMesh->position[B] - LODMesh->position[A],
+						LODMesh->position[C] - LODMesh->position[A]);
+					if (A == B || B == C || C == A || glm::dot(Cross, Cross) < 1.0e-12f)
 						++DegenerateTriangleCount;
 				}
 				LOG_INFO("[Nanite] LOD {} submesh {}: source {} triangles -> {} vertices, {} triangles, {} degenerate, {} invalid indices.",
-					Selected,
-					static_cast<uint32_t>(&submesh - model->GetSubmeshes().data()),
-					SourceTriangleCount, LODMesh->position.size(), LODMesh->TriangleNum(),
+					Selected, SubmeshIndex, SourceTriangleCount, LODMesh->position.size(), LODMesh->TriangleNum(),
 					DegenerateTriangleCount, InvalidIndexCount);
 				if (InvalidIndexCount != 0)
 					return false;
-				if ((!LODMesh->normal.empty() && LODMesh->normal.size() != LODMesh->position.size()) ||
-					(!LODMesh->tangent.empty() && LODMesh->tangent.size() != LODMesh->position.size()) ||
-					(!LODMesh->texCoord.empty() && LODMesh->texCoord.size() != LODMesh->position.size()) ||
-					(!LODMesh->color.empty() && LODMesh->color.size() != LODMesh->position.size()))
-				{
-					LOG_ERROR("[Nanite] LOD {} submesh {} has mismatched vertex attribute counts.",
-						LODLevel, static_cast<uint32_t>(&submesh - model->GetSubmeshes().data()));
-					return false;
-				}
-
 			}
 			for (size_t Index = 0; Index < Submeshes.size(); ++Index)
 			{
 				if (!Previews[Index].Geometry)
 					continue;
-				Submeshes[Index].mesh = std::move(Previews[Index].Geometry);
-				RebuildSubmeshGPUResources(Submeshes[Index], Previews[Index].TriangleClusters);
+				auto& Submesh = Submeshes[Index];
+				if (!Submesh.nanitePreviewSourceMesh)
+					Submesh.nanitePreviewSourceMesh = Submesh.mesh;
+				Submesh.mesh = std::move(Previews[Index].Geometry);
+				RebuildSubmeshGPUResources(Submesh, Previews[Index].TriangleClusters);
 			}
 
 			LOG_INFO("[Nanite] Applied fixed LOD {} to [{}].", LODLevel, serializedPath.string());
 			return true;
 		}
 		catch (const std::exception& exception) {
-			LOG_ERROR("Failed to apply Nanite LOD {} to [{}]: {}", LODLevel, serializedPath.string(), exception.what());
+			LOG_WARN("Failed to apply Nanite LOD {} to [{}]: {}", LODLevel, serializedPath.string(), exception.what());
 			return false;
 		}
 	}
@@ -266,7 +210,7 @@ void RebuildSubmeshGPUResources(SubmeshData& Submesh, const std::vector<uint32_t
 			{
 				if (submesh.nanitePreviewSourceMesh)
 				{
-					submesh.mesh = submesh.nanitePreviewSourceMesh;
+					submesh.mesh = std::move(submesh.nanitePreviewSourceMesh);
 					RebuildSubmeshGPUResources(submesh);
 				}
 			}

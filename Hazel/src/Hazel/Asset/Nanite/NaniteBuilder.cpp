@@ -5,8 +5,7 @@
 namespace GameEngine {
 namespace Nanite {
 
-bool NaniteBuilder::BuildNanite(const Mesh& InputMesh, FClusterDAG* OutDAG,
-	const std::filesystem::path& PageFilePath)
+bool NaniteBuilder::BuildNanite(const Mesh& InputMesh, const std::filesystem::path& PageFilePath)
 {
 	FClusterDAG ClusterDAG;
 
@@ -15,7 +14,7 @@ bool NaniteBuilder::BuildNanite(const Mesh& InputMesh, FClusterDAG* OutDAG,
 		return false;
 
 	// 分Group、减面、分簇， 构建完整DAG
-	ClusterDAG.ReduceMesh(0);
+	ClusterDAG.ReduceMesh();
 
 	// Page分配
 	if (!ClusterDAG.AssignClustersToPages())
@@ -25,12 +24,7 @@ bool NaniteBuilder::BuildNanite(const Mesh& InputMesh, FClusterDAG* OutDAG,
 	ClusterDAG.BuildHierarchies();
 
 	// Page组装，写入磁盘
-	if (!PageFilePath.empty() && !ClusterDAG.WritePages(PageFilePath))
-		return false;
-
-	if (OutDAG)
-		*OutDAG = std::move(ClusterDAG);
-	return true;
+	return ClusterDAG.Encode(PageFilePath);
 }
 
 } // namespace Nanite

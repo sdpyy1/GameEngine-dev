@@ -8,7 +8,7 @@
 #include <assimp/Importer.hpp>
 #include "Hazel/Renderer/RenderResource/Material.h"
 #include "Hazel/Utils/Serializable.h"
-#include "Hazel/Asset/Nanite/ClusterDAG.h"
+#include "Hazel/Asset/Nanite/NaniteRuntime.h"
 namespace GameEngine { 
 
     typedef struct ModelSpec
@@ -37,9 +37,9 @@ namespace GameEngine {
     struct SubmeshData
     {
         std::shared_ptr<Mesh> mesh;                                
+        std::shared_ptr<Nanite::NaniteRuntime> naniteRuntime;
         // Temporary Nanite LOD preview source. It is intentionally not serialized.
         std::shared_ptr<Mesh> nanitePreviewSourceMesh;
-        std::shared_ptr<Nanite::FClusterDAG> nanitePreviewDAG;
         VertexBufferRef vertexBuffer;
         IndexBufferRef indexBuffer;
         RHIBottomLevelAccelerationStructureRef blas;
