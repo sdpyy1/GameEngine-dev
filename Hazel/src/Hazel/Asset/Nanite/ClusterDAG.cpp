@@ -292,6 +292,17 @@ uint32_t EstimateClusterGPUBytes(const FCluster& Cluster)
 	return static_cast<uint32_t>(std::min<uint64_t>(Bytes, std::numeric_limits<uint32_t>::max()));
 }
 
+float HierarchyBoundsSurfaceArea(const AxisAlignedBox& Bounds)
+{
+	const glm::vec3 Extent = Bounds.GetHalfExtent() * 2.0f;
+	return 2.0f * (Extent.x * Extent.y + Extent.y * Extent.z + Extent.z * Extent.x);
+}
+
+std::filesystem::path GetPageDataPath(const std::filesystem::path& MetadataPath, uint32_t PageIndex)
+{
+	return MetadataPath.string() + ".page" + std::to_string(PageIndex);
+}
+
 } // namespace
 
 
@@ -480,6 +491,7 @@ bool FClusterDAG::AssignClustersToPages(uint32_t MaxRootPages)
 	GroupParts.clear();
 	PageRangeLookup.clear();
 	Pages.emplace_back();
+	Pages.back().IsRootPage = true;
 
 	for (FCluster& Cluster : Clusters)
 		Cluster.PageIndex = ~0u;
@@ -525,6 +537,7 @@ bool FClusterDAG::AssignClustersToPages(uint32_t MaxRootPages)
 
 				Pages.emplace_back();
 				Page = &Pages.back();
+				Page->IsRootPage = Pages.size() - 1u < MaxRootPages;
 				const bool bNewRootPage = Pages.size() - 1u < MaxRootPages;
 				if (!TryAddClusterToPage(*Page, Cluster, bNewRootPage))
 					return false;
@@ -571,6 +584,282 @@ bool FClusterDAG::AssignClustersToPages(uint32_t MaxRootPages)
 	LOG_INFO("[Nanite] Assigned {} Groups to {} Pages and {} Parts.",
 		Groups.size(), Pages.size(), GroupParts.size());
 	return true;
+}
+
+void FClusterDAG::BuildHierarchies()
+{
+	HierarchyNodes.clear();
+	HierarchyRootIndices.clear();
+	HierarchyRootIndex = ~0u;
+	if (GroupParts.empty())
+		return;
+
+	uint32_t MaxMipLevel = 0;
+	for (const FClusterGroupPart& Part : GroupParts)
+	{
+		if (Part.GroupIndex >= Groups.size())
+			continue;
+		MaxMipLevel = std::max(MaxMipLevel, Groups[Part.GroupIndex].MipLevel + 1u);
+	}
+
+	std::vector<std::vector<uint32_t>> NodesByMip(MaxMipLevel + 1u);
+	for (uint32_t PartIndex = 0; PartIndex < GroupParts.size(); ++PartIndex)
+	{
+		const FClusterGroupPart& Part = GroupParts[PartIndex];
+		if (Part.GroupIndex >= Groups.size())
+			continue;
+
+		FHierarchyBuildNode Node;
+		Node.GroupPartIndex = PartIndex;
+		Node.MipLevel = Groups[Part.GroupIndex].MipLevel + 1u;
+		Node.Bounds = Part.Bounds;
+		NodesByMip[Node.MipLevel].push_back(static_cast<uint32_t>(HierarchyNodes.size()));
+		HierarchyNodes.push_back(std::move(Node));
+	}
+
+	for (std::vector<uint32_t>& MipNodes : NodesByMip)
+	{
+		if (!MipNodes.empty())
+			HierarchyRootIndices.push_back(BuildHierarchyTopDown(std::move(MipNodes)));
+	}
+
+	if (HierarchyRootIndices.size() == 1)
+	{
+		HierarchyRootIndex = HierarchyRootIndices.front();
+	}
+	else if (!HierarchyRootIndices.empty())
+	{
+		HierarchyRootIndex = BuildHierarchyTopDown(HierarchyRootIndices);
+	}
+
+	LOG_INFO("[Nanite] Built hierarchy with {} nodes, {} mip roots, root {}.",
+		HierarchyNodes.size(), HierarchyRootIndices.size(), HierarchyRootIndex);
+}
+
+bool FClusterDAG::WritePages(const std::filesystem::path& OutputPath, uint32_t MaxRootPages) const
+{
+	if (OutputPath.empty() || MaxRootPages == 0 || Pages.empty())
+		return false;
+
+	std::error_code Error;
+	if (!OutputPath.parent_path().empty())
+		std::filesystem::create_directories(OutputPath.parent_path(), Error);
+	if (Error)
+		return false;
+
+	FPageArchiveMetadata Metadata;
+	Metadata.Pages = Pages;
+	Metadata.GroupParts = GroupParts;
+	Metadata.HierarchyNodes = HierarchyNodes;
+	Metadata.HierarchyRootIndices = HierarchyRootIndices;
+	Metadata.HierarchyRootIndex = HierarchyRootIndex;
+	{
+		std::ofstream Output(OutputPath, std::ios::binary | std::ios::trunc);
+		if (!Output.is_open())
+			return false;
+		cereal::BinaryOutputArchive Archive(Output);
+		Archive(Metadata);
+	}
+
+	uint32_t TotalClusters = 0;
+	for (uint32_t PageIndex = 0; PageIndex < Pages.size(); ++PageIndex)
+	{
+		const FPage& Page = Pages[PageIndex];
+		if (Page.PartsStartIndex + Page.PartsNum > GroupParts.size())
+			return false;
+
+		std::vector<FPageClusterData> PageClusters;
+		PageClusters.reserve(Page.NumClusters);
+		for (uint32_t LocalPart = 0; LocalPart < Page.PartsNum; ++LocalPart)
+		{
+			const FClusterGroupPart& Part = GroupParts[Page.PartsStartIndex + LocalPart];
+			if (Part.PageIndex != PageIndex)
+				return false;
+			for (FClusterRef ClusterRef : Part.Clusters)
+			{
+				if (ClusterRef >= Clusters.size())
+					return false;
+
+				const FCluster& Cluster = Clusters[ClusterRef];
+				PageClusters.push_back({ ClusterRef, Cluster.Positions, Cluster.Normals,
+					Cluster.Tangents, Cluster.TexCoords, Cluster.Colors, Cluster.BoneIndices,
+					Cluster.BoneWeights, Cluster.Indexes, Cluster.ExternalEdges });
+				++TotalClusters;
+			}
+		}
+
+		if (PageClusters.size() != Page.NumClusters)
+			return false;
+
+		const std::filesystem::path PagePath = GetPageDataPath(OutputPath, PageIndex);
+		std::ofstream Output(PagePath, std::ios::binary | std::ios::trunc);
+		if (!Output.is_open())
+			return false;
+		cereal::BinaryOutputArchive Archive(Output);
+		Archive(PageIndex, PageClusters);
+		if (!Output.good())
+			return false;
+	}
+
+	LOG_INFO("[Nanite] Wrote {} Pages and {} Clusters to [{}].",
+		Pages.size(), TotalClusters, OutputPath.string());
+	return true;
+}
+
+bool LoadPageArchiveMetadata(const std::filesystem::path& MetadataPath,
+	FPageArchiveMetadata& OutMetadata)
+{
+	std::ifstream Input(MetadataPath, std::ios::binary);
+	if (!Input.is_open())
+		return false;
+
+	try
+	{
+		cereal::BinaryInputArchive Archive(Input);
+		Archive(OutMetadata);
+		return OutMetadata.Version == 1 && !OutMetadata.Pages.empty();
+	}
+	catch (const std::exception& Exception)
+	{
+		LOG_ERROR("[Nanite] Failed to load Page metadata [{}]: {}.",
+			MetadataPath.string(), Exception.what());
+		return false;
+	}
+}
+
+bool LoadPageArchivePage(const std::filesystem::path& MetadataPath,
+	const FPageArchiveMetadata& Metadata, uint32_t PageIndex,
+	std::vector<FPageClusterData>& OutClusters)
+{
+	if (PageIndex >= Metadata.Pages.size())
+		return false;
+
+	std::ifstream Input(GetPageDataPath(MetadataPath, PageIndex), std::ios::binary);
+	if (!Input.is_open())
+		return false;
+
+	try
+	{
+		uint32_t StoredPageIndex = ~0u;
+		std::vector<FPageClusterData> ClustersForPage;
+		cereal::BinaryInputArchive Archive(Input);
+		Archive(StoredPageIndex, ClustersForPage);
+		if (StoredPageIndex != PageIndex || ClustersForPage.size() != Metadata.Pages[PageIndex].NumClusters)
+			return false;
+		OutClusters = std::move(ClustersForPage);
+		return true;
+	}
+	catch (const std::exception& Exception)
+	{
+		LOG_ERROR("[Nanite] Failed to load Page {} from [{}]: {}.",
+			PageIndex, MetadataPath.string(), Exception.what());
+		return false;
+	}
+}
+
+bool LoadRootPages(const std::filesystem::path& MetadataPath,
+	FPageArchiveMetadata& OutMetadata,
+	std::vector<std::vector<FPageClusterData>>& OutRootPages)
+{
+	if (!LoadPageArchiveMetadata(MetadataPath, OutMetadata))
+		return false;
+
+	OutRootPages.clear();
+	for (uint32_t PageIndex = 0; PageIndex < OutMetadata.Pages.size(); ++PageIndex)
+	{
+		if (!OutMetadata.Pages[PageIndex].IsRootPage)
+			continue;
+
+		OutRootPages.emplace_back();
+		if (!LoadPageArchivePage(MetadataPath, OutMetadata, PageIndex, OutRootPages.back()))
+			return false;
+	}
+	return !OutRootPages.empty();
+}
+
+uint32_t FClusterDAG::BuildHierarchyTopDown(std::vector<uint32_t> NodeIndices)
+{
+	if (NodeIndices.size() == 1)
+		return NodeIndices.front();
+
+	const uint32_t RootIndex = static_cast<uint32_t>(HierarchyNodes.size());
+	HierarchyNodes.emplace_back();
+
+	if (NodeIndices.size() <= 4)
+	{
+		HierarchyNodes[RootIndex].Children = std::move(NodeIndices);
+	}
+	else
+	{
+		const uint32_t ChildCount = 4;
+		const uint32_t BaseSize = static_cast<uint32_t>(NodeIndices.size()) / ChildCount;
+		const uint32_t Remainder = static_cast<uint32_t>(NodeIndices.size()) % ChildCount;
+		float BestCost = std::numeric_limits<float>::max();
+		uint32_t BestAxis = 0;
+
+		for (uint32_t Axis = 0; Axis < 3; ++Axis)
+		{
+			std::vector<uint32_t> Sorted = NodeIndices;
+			std::sort(Sorted.begin(), Sorted.end(), [this, Axis](uint32_t A, uint32_t B)
+			{
+				const glm::vec3 CenterA = HierarchyNodes[A].Bounds.GetCenter();
+				const glm::vec3 CenterB = HierarchyNodes[B].Bounds.GetCenter();
+				if (CenterA[Axis] != CenterB[Axis])
+					return CenterA[Axis] < CenterB[Axis];
+				return A < B;
+			});
+
+			float Cost = 0.0f;
+			uint32_t Offset = 0;
+			for (uint32_t Child = 0; Child < ChildCount; ++Child)
+			{
+				const uint32_t ChildSize = BaseSize + (Child < Remainder ? 1u : 0u);
+				AxisAlignedBox Bounds = HierarchyNodes[Sorted[Offset]].Bounds;
+				for (uint32_t Index = 1; Index < ChildSize; ++Index)
+					Bounds.Merge(HierarchyNodes[Sorted[Offset + Index]].Bounds);
+				Cost += HierarchyBoundsSurfaceArea(Bounds);
+				Offset += ChildSize;
+			}
+
+			if (Cost < BestCost)
+			{
+				BestCost = Cost;
+				BestAxis = Axis;
+			}
+		}
+
+		std::sort(NodeIndices.begin(), NodeIndices.end(), [this, BestAxis](uint32_t A, uint32_t B)
+		{
+			const glm::vec3 CenterA = HierarchyNodes[A].Bounds.GetCenter();
+			const glm::vec3 CenterB = HierarchyNodes[B].Bounds.GetCenter();
+			if (CenterA[BestAxis] != CenterB[BestAxis])
+				return CenterA[BestAxis] < CenterB[BestAxis];
+			return A < B;
+		});
+
+		uint32_t Offset = 0;
+		for (uint32_t Child = 0; Child < ChildCount; ++Child)
+		{
+			const uint32_t ChildSize = BaseSize + (Child < Remainder ? 1u : 0u);
+			std::vector<uint32_t> ChildIndices(
+				NodeIndices.begin() + Offset,
+				NodeIndices.begin() + Offset + ChildSize);
+			const uint32_t ChildRoot = BuildHierarchyTopDown(std::move(ChildIndices));
+			HierarchyNodes[RootIndex].Children.push_back(ChildRoot);
+			Offset += ChildSize;
+		}
+	}
+
+	if (!HierarchyNodes[RootIndex].Children.empty())
+	{
+		HierarchyNodes[RootIndex].Bounds =
+			HierarchyNodes[HierarchyNodes[RootIndex].Children.front()].Bounds;
+		for (size_t Index = 1; Index < HierarchyNodes[RootIndex].Children.size(); ++Index)
+			HierarchyNodes[RootIndex].Bounds.Merge(
+				HierarchyNodes[HierarchyNodes[RootIndex].Children[Index]].Bounds);
+	}
+
+	return RootIndex;
 }
 
 bool FClusterDAG::BuildMeshForLOD(uint32_t MeshIndex, uint32_t LODLevel, Mesh& OutMesh,

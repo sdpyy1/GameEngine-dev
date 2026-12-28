@@ -113,14 +113,18 @@ void RebuildSubmeshGPUResources(SubmeshData& Submesh, const std::vector<uint32_t
 			}
 
 			bool hasTriangles = false;
-			for (SubmeshData& submesh : model->GetSubmeshes()) {
+			for (uint32_t SubmeshIndex = 0; SubmeshIndex < model->GetSubmeshes().size(); ++SubmeshIndex) {
+				SubmeshData& submesh = model->GetSubmeshes()[SubmeshIndex];
 				const auto& Source = submesh.nanitePreviewSourceMesh ? submesh.nanitePreviewSourceMesh : submesh.mesh;
 				if (!Source || Source->TriangleNum() == 0)
 					continue;
 
 				hasTriangles = true;
 				auto DAG = std::make_shared<Nanite::FClusterDAG>();
-				if (!Nanite::NaniteBuilder::BuildNanite(*Source, DAG.get()))
+				const auto PagePath = serializedPath.parent_path() /
+					(serializedPath.stem().string() + "_submesh" +
+					std::to_string(SubmeshIndex) + ".nanitepages");
+				if (!Nanite::NaniteBuilder::BuildNanite(*Source, DAG.get(), PagePath))
 					return false;
 				submesh.nanitePreviewDAG = std::move(DAG);
 			}

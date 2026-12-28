@@ -5,7 +5,8 @@
 namespace GameEngine {
 namespace Nanite {
 
-bool NaniteBuilder::BuildNanite(const Mesh& InputMesh, FClusterDAG* OutDAG)
+bool NaniteBuilder::BuildNanite(const Mesh& InputMesh, FClusterDAG* OutDAG,
+	const std::filesystem::path& PageFilePath)
 {
 	FClusterDAG ClusterDAG;
 
@@ -18,6 +19,13 @@ bool NaniteBuilder::BuildNanite(const Mesh& InputMesh, FClusterDAG* OutDAG)
 
 	// Page分配
 	if (!ClusterDAG.AssignClustersToPages())
+		return false;
+
+	// 构建运行时层级
+	ClusterDAG.BuildHierarchies();
+
+	// Page组装，写入磁盘
+	if (!PageFilePath.empty() && !ClusterDAG.WritePages(PageFilePath))
 		return false;
 
 	if (OutDAG)
