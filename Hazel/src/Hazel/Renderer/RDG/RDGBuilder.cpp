@@ -1062,6 +1062,16 @@ namespace GameEngine {
 
 	RDGComputePassBuilder& RDGComputePassBuilder::Read(uint32_t set, uint32_t binding, uint32_t index, RDGBufferHandle buffer, uint32_t offset, uint32_t size)
 	{
+		return ReadBuffer(set, binding, index, buffer, offset, size, RESOURCE_TYPE_UNIFORM_BUFFER);
+	}
+
+	RDGComputePassBuilder& RDGComputePassBuilder::ReadStorage(uint32_t set, uint32_t binding, uint32_t index, RDGBufferHandle buffer, uint32_t offset, uint32_t size)
+	{
+		return ReadBuffer(set, binding, index, buffer, offset, size, RESOURCE_TYPE_BUFFER);
+	}
+
+	RDGComputePassBuilder& RDGComputePassBuilder::ReadBuffer(uint32_t set, uint32_t binding, uint32_t index, RDGBufferHandle buffer, uint32_t offset, uint32_t size, ResourceType type)
+	{
 		RDGBufferEdgeRef edge = graph->CreateEdge<RDGBufferEdge>();
 		edge->state = RESOURCE_STATE_SHADER_RESOURCE;
 		edge->offset = offset;
@@ -1070,7 +1080,7 @@ namespace GameEngine {
 		edge->set = set;
 		edge->binding = binding;
 		edge->index = index;
-		edge->type = RESOURCE_TYPE_UNIFORM_BUFFER;
+		edge->type = type;
 
 		graph->Link(graph->GetNode(buffer.ID()), pass, edge);
 

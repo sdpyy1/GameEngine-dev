@@ -15,6 +15,18 @@ std::filesystem::path GetNaniteAssetPath(const std::filesystem::path& ModelPath,
 	return Path;
 }
 
+bool LoadNaniteRuntime(SubmeshData& Submesh, const std::filesystem::path& Path)
+{
+	auto Runtime = std::make_shared<Nanite::NaniteRuntime>();
+	if (!Runtime->Load(Path))
+		return false;
+
+	if (!APP_RENDERSYSTEM->GetNaniteStreamingManager().Add(Runtime))
+		return false;
+	Submesh.naniteRuntime = std::move(Runtime);
+	return true;
+}
+
 	// Historical note for the removed per-LOD preview cache:
 	// Bump this when the DAG extraction or simplification changes. Old preview meshes
 	// can otherwise hide fixes because they share the same source timestamp.
@@ -65,9 +77,7 @@ void RebuildSubmeshGPUResources(SubmeshData& Submesh, const std::vector<uint32_t
 			if (Error || BuildTime < ModelTime)
 				continue;
 
-			auto Runtime = std::make_shared<Nanite::NaniteRuntime>();
-			if (Runtime->Load(Path))
-				Submeshes[Index].naniteRuntime = std::move(Runtime);
+			LoadNaniteRuntime(Submeshes[Index], Path);
 		}
 	}
 
@@ -96,10 +106,8 @@ void RebuildSubmeshGPUResources(SubmeshData& Submesh, const std::vector<uint32_t
 				const auto PagePath = GetNaniteAssetPath(serializedPath, SubmeshIndex);
 				if (!Nanite::NaniteBuilder::BuildNanite(*Source, PagePath))
 					return false;
-				auto Runtime = std::make_shared<Nanite::NaniteRuntime>();
-				if (!Runtime->Load(PagePath))
+				if (!LoadNaniteRuntime(submesh, PagePath))
 					return false;
-				submesh.naniteRuntime = std::move(Runtime);
 			}
 			return hasTriangles;
 		}

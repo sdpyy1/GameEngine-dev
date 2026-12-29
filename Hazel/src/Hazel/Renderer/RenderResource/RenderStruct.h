@@ -188,6 +188,8 @@ namespace GameEngine {
 		uint32_t indexID;
 		uint32_t clusterIdOffset = 0;
 		uint32_t submeshIndex = 0;
+		uint32_t naniteHierarchyOffset = UINT32_MAX;
+		uint32_t naniteResourceID = UINT32_MAX;
 	};
 	static_assert(sizeof(MeshInstanceInfo) == 160, "Match the GLSL std430 array stride");
 

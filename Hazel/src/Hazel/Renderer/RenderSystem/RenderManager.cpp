@@ -71,6 +71,7 @@ namespace GameEngine {
 		CurCommandList->BeginCommand();
 		CurCommandList->ClearDrawCallCount();
 		RDGBuilder rdgBuilder = RDGBuilder(CurCommandList);
+		m_NaniteStreamingManager.BeginAsyncUpdate(rdgBuilder);
 		// 构建图结构
 		for (auto& pass : passes) { if (pass) pass->Build(rdgBuilder); }
 		// 执行RDG

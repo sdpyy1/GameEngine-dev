@@ -60,6 +60,7 @@ namespace GameEngine
         ~DependencyGraph();
 
         NodeID Insert();
+        size_t NodeCount() const { return nodes.size(); }
 
         void Clear();
 

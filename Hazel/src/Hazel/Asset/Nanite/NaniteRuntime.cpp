@@ -300,6 +300,20 @@ bool NaniteRuntime::LoadPage(uint32_t PageIndex, FPageData& OutPage) const
 	}
 }
 
+void NaniteRuntime::ForEachPageData(const std::function<void(uint32_t, const FPageData&)>& Visit) const
+{
+	// Reuse decoded roots and open the archive only once for the remaining pages.
+	for (uint32_t Index = 0; Index < RootPages.size(); ++Index)
+		Visit(Index, RootPages[Index]);
+	if (NumRootPages == PageStreamingStates.size())
+		return;
+
+	std::ifstream Input(AssetPath, std::ios::binary);
+	Require(Input.is_open(), "Cannot open Nanite archive");
+	for (uint32_t Index = NumRootPages; Index < PageStreamingStates.size(); ++Index)
+		Visit(Index, ReadPage(Input, ArchiveID, Index, PageStreamingStates[Index]));
+}
+
 FLODPreview NaniteRuntime::BuildMeshForLOD(uint32_t LODLevel) const
 {
 	if (LODLevel >= HierarchyRootIndices.size())

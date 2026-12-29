@@ -85,6 +85,9 @@ class NaniteRuntime
 public:
 	bool Load(const std::filesystem::path& Path);
 	bool LoadPage(uint32_t PageIndex, FPageData& OutPage) const;
+	// Page references are valid only during Visit. Read failures propagate to the caller.
+	void ForEachPageData(const std::function<void(uint32_t, const FPageData&)>& Visit) const;
+	uint64_t GetArchiveID() const { return ArchiveID; }
 	FLODPreview BuildMeshForLOD(uint32_t LODLevel) const;
 
 	std::vector<FHierarchyNode> HierarchyNodes;

@@ -271,6 +271,7 @@ namespace GameEngine {
 		const VkBuffer& GetHandle() { return handle; }
 
 		virtual void* Map() override final;
+		virtual void FlushMappedRange(uint64_t offset, uint64_t size) override final;
 		virtual void UnMap() override final;
 
 		virtual void Destroy() override final;

@@ -145,6 +145,8 @@ struct MeshInstanceInfo
     uint indexID;  
     uint clusterIdOffset;
     uint submeshIndex;
+    uint naniteHierarchyOffset;
+    uint naniteResourceID;
 };
 struct MaterialInfo 
 {

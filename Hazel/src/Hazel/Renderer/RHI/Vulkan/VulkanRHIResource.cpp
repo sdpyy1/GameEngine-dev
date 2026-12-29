@@ -846,6 +846,11 @@ namespace GameEngine
 		return pointer;
 	}
 
+	void VulkanRHIBuffer::FlushMappedRange(uint64_t offset, uint64_t size)
+	{
+		VK_CHECK_RESULT(vmaFlushAllocation(VULKAN_VMA, allocation, offset, size));
+	}
+
 	void VulkanRHIBuffer::UnMap()
 	{
 		if (mapped && !(info.creationFlag & BUFFER_CREATION_PERSISTENT_MAP))

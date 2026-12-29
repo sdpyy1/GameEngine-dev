@@ -48,6 +48,9 @@ namespace GameEngine
 			meshComponent.meshInfo.clusterIdOffset = modelComponent.useNanite && modelComponent.showNaniteClusters
 				? submesh.indexBuffer->ClusterIdOffset() : 0;
 			meshComponent.meshInfo.submeshIndex = meshComponent.SubmeshIndex;
+			const auto& nanite = submesh.naniteRuntime;
+			meshComponent.meshInfo.naniteHierarchyOffset = nanite ? nanite->HierarchyOffset : UINT32_MAX;
+			meshComponent.meshInfo.naniteResourceID = nanite ? nanite->RuntimeResourceID : UINT32_MAX;
 			meshComponent.meshInfo.materialID = meshComponent.material? meshComponent.material->GetMaterialID():0;
 
 			RENDER_RESOURCEMANAGER->SetMeshInstanceInfo(meshComponent.meshInfo, meshComponent.meshInfoID);  //TODO:目前是一个Mesh一个Mesh上传数据到GPU，需要合并上传，但是涉及到如何合并的问题

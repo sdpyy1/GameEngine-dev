@@ -98,6 +98,7 @@ namespace GameEngine {
 		}
 
 		virtual void* Map() = 0;
+		virtual void FlushMappedRange(uint64_t offset, uint64_t size) = 0;
 		virtual void UnMap() = 0;
 
 		inline const RHIBufferInfo& GetInfo() const { return info; }
